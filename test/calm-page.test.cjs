@@ -72,3 +72,7 @@ test('typing plan keeps the text and stays within the time limit', () => {
   assert.ok(sum(long) <= MAX_TYPING_MS + 1);
   assert.ok(long.length <= 3000);
 });
+
+test('exports the default function Playwright MCP looks for', () => {
+  assert.equal(typeof require('../scripts/calm-page.cjs').default, 'function');
+});

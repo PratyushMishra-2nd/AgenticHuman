@@ -3,7 +3,7 @@
 A Claude Code plugin for browser work you can watch. The agent moves a visible cursor, types letter by
 letter, and asks before it sends, pays or deletes.
 
-> **Status: 0.1.0, early.** Unit tests pass. It has not yet been tested in a live browser or on Gmail.
+> **Status: 0.1.1, early.** Tested in Chrome on Windows with a local practice page. Not yet tested on Gmail or other real sites.
 
 ## What it does
 
@@ -44,7 +44,7 @@ sign-in in a browser started by automation.
 - Very long texts are typed faster, to stay near 90 seconds.
 - This is a safety aid, not a security boundary.
 
-It does not hide that the browser is automated and does not try to pass bot checks. Follow each site's terms.
+It does not hide that the browser is automated and does not try to pass bot checks.
 
 ## Develop
 

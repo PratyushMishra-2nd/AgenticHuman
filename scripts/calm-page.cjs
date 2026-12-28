@@ -191,7 +191,7 @@ function patch(proto) {
   };
 }
 
-module.exports = async ({ page }) => {
+async function initPage({ page }) {
   patch(Object.getPrototypeOf(page.locator('html')));
   const state = stateOf(page);
   await page.exposeBinding('__agenticHumanPause', async () => {
@@ -200,5 +200,7 @@ module.exports = async ({ page }) => {
   });
   await page.addInitScript(installPauseKey);
   await page.evaluate(installPauseKey).catch(() => {});
-};
-Object.assign(module.exports, { patch, typingPlan, SPEEDS, MAX_TYPING_MS });
+}
+
+// Playwright MCP reads the "default" export.
+module.exports = { default: initPage, patch, typingPlan, SPEEDS, MAX_TYPING_MS };

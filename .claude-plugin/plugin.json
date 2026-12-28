@@ -1,6 +1,6 @@
 {
   "name": "agentic-human",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Browser agent that works at a calm, watchable pace and asks before it sends, pays or deletes.",
   "repository": "https://github.com/PratyushMishra-2nd/AgenticHuman",
   "mcpServers": {

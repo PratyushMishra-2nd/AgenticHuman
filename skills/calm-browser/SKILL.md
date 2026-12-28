@@ -48,7 +48,6 @@ the above, ask in chat first and wait for the answer.
 - Element missing: take one fresh snapshot, retry once, then report the page and what you saw.
 - Unsure whether a send or payment went through: check Sent or the order list. **Never repeat it blindly.**
 - "Stopped: ... needs the user's approval": call again with the exact label.
-- CAPTCHA or bot check: stop and hand over to the user.
 - Unexpected site, account or price: stop and ask.
 
 ## Safety

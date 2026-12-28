@@ -1,0 +1,14 @@
+- generic [active] [ref=e1]:
+  - heading "Practice mail (fake)" [level=1] [ref=e2]
+  - paragraph [ref=e3]:
+    - textbox "To" [ref=e4]
+  - paragraph [ref=e5]:
+    - textbox "Message" [ref=e6]
+  - textbox "Rich body" [ref=e7]
+  - paragraph [ref=e8]:
+    - textbox "Date" [ref=e9]
+    - textbox "Password" [ref=e10]
+  - search [ref=e11]:
+    - searchbox "Search mail" [ref=e12]
+  - button "Send" [ref=e13]
+  - button "Save draft" [ref=e14]
