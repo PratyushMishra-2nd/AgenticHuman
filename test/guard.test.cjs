@@ -28,7 +28,8 @@ test('other routes to a submit are covered', () => {
 test('hook process: writes the decision, and blocks on bad input', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard test '));
   const file = path.join(dir, 'new', 'approval.json');
-  const run = input => spawnSync(process.execPath, [path.join(__dirname, '../scripts/guard.cjs'), file], { input, encoding: 'utf8' });
+  const env = { ...process.env, AGENTIC_HUMAN_ARGS: '--ignore-hours', AGENTIC_HUMAN_LIMITS: '' };
+  const run = input => spawnSync(process.execPath, [path.join(__dirname, '../scripts/guard.cjs'), file], { input, encoding: 'utf8', env });
   const click = element => run(JSON.stringify({ tool_name: P + 'browser_click', tool_input: { element, target: 'e1' } }));
   assert.equal(JSON.parse(click('Send').stdout).hookSpecificOutput.permissionDecision, 'ask');
   assert.equal(JSON.parse(fs.readFileSync(file)).asked, true);

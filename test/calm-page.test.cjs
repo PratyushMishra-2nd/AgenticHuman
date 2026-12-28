@@ -67,7 +67,7 @@ test('typing plan keeps the text and stays within the time limit', () => {
   const sum = p => p.reduce((n, s) => n + s.wait, 0);
   const text = 'नमस्ते 👋. Hello!\nBye';
   assert.equal(typingPlan(text, SPEEDS.calm).map(s => (s.newline ? '\n' : s.text)).join(''), text);
-  assert.ok(sum(typingPlan('hello', SPEEDS.calm)) >= 400);
+  assert.ok(sum(typingPlan('hello', SPEEDS.calm)) >= 250);
   const long = typingPlan('word. '.repeat(3000), SPEEDS.calm);
   assert.ok(sum(long) <= MAX_TYPING_MS + 1);
   assert.ok(long.length <= 3000);

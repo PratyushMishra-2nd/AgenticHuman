@@ -4,7 +4,7 @@
 
 const RISKY = new RegExp(
   '\\b(' + [
-    'send', 'submit', 'post', 'publish', 'tweet', 'share', 'invite',
+    'send', 'submit', 'post', 'publish', 'tweet', 'share', 'invite', 'invitation', 'connect',
     'buy', 'pay', 'purchase', 'checkout', 'check out', 'place (your )?order', 'order now',
     'book now', 'confirm', 'reserve', 'subscribe', 'unsubscribe', 'donate', 'transfer', 'withdraw',
     'delete', 'remove', 'discard', 'trash', 'erase', 'overwrite', 'deactivate',

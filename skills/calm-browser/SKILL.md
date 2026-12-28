@@ -18,6 +18,16 @@ pace and no approval checks. If these tools are missing, say so and stop.
    passwords or codes. The login is kept for next time.
 5. Check which account is signed in before acting.
 
+## Limits you will meet
+- **Allowed hosts.** Only `example.com` and `localhost` work unless the user added hosts before starting
+  Claude Code (`AGENTIC_HUMAN_ARGS="--allow-host <host>"`). If a host is refused, tell the user. Do not
+  look for another way in.
+- **Schedule.** Risky actions and profile views have daily caps, gaps of one to two minutes and working
+  hours. Caps are lower at lunch, outside peak hours and in the first two weeks on a host. Clicking a
+  link to a profile counts as a view. The same action twice within 10 seconds is refused. A call may sit for a while before the prompt appears. If it is refused for a cap, a break or the
+  hour, stop and report it. Never switch to a key press or another button to get round it.
+- To see what a site can tell about this browser, the user can run `/agentic-human:audit-page`.
+
 ## Each step
 1. Take a snapshot. References from an old snapshot are not valid after the page changes.
 2. Tell the user the next step in one short line.
