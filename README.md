@@ -44,8 +44,6 @@ sign-in in a browser started by automation.
 - Very long texts are typed faster, to stay near 90 seconds.
 - This is a safety aid, not a security boundary.
 
-It does not hide that the browser is automated and does not try to pass bot checks.
-
 ## Develop
 
 ```
