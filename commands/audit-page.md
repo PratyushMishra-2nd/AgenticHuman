@@ -10,7 +10,7 @@ Argument: `$ARGUMENTS`
 1. Ask before opening the browser, unless the user already agreed in this turn.
 2. If the argument is a URL, open it with `browser_navigate`. If the host is refused, say so and stop.
 3. Call `browser_evaluate` with `function` set to exactly `agentic-human:audit`, or `agentic-human:audit-selftest`
-   if the argument is `self-test`. A hook swaps in the real script. Do not write your own.
+   if the argument is `self-test`. The server swaps in the real script. Do not write your own.
    With `--json`, also set `filename` to `.playwright-mcp/page-audit.json`.
 4. Without `--json`: list the findings under High, Medium and Info from `bySeverity`, say which ones come
    from this plugin (`plugin-footprint`), and give `framesScanned`. An `uninspectable-frame` was not

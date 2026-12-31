@@ -12,7 +12,6 @@
         "mcp"
       ],
       "env": {
-        "AGENTIC_HUMAN_HOME": "${CLAUDE_PLUGIN_DATA}",
         "AGENTIC_HUMAN_SPEED": "${AGENTIC_HUMAN_SPEED:-}",
         "AGENTIC_HUMAN_ARGS": "${AGENTIC_HUMAN_ARGS:-}"
       }

@@ -1,12 +1,12 @@
 {
   "name": "agentic-human",
   "owner": { "name": "PratyushMishra-2nd" },
-  "description": "Calm, supervised browser automation for Claude Code.",
+  "description": "Supervised browser automation: see and approve what your agent really sends.",
   "plugins": [
     {
       "name": "agentic-human",
       "source": "./",
-      "description": "Browser agent that works at a calm, watchable pace and asks before it sends, pays or deletes."
+      "description": "Rehearse, approve, perform: a browser agent that shows what it will send, then does it in front of you."
     }
   ]
 }
