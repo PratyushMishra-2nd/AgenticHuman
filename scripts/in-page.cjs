@@ -108,7 +108,7 @@ function clickArea(el) {
  * Everything drawn on the page. This is for watching only: the page could change
  * it, so nothing the user must trust is shown here.
  */
-function draw({ x, y, paused, mood, ghosts, badge, ink }) {
+function draw({ x, y, paused, mood, ghosts, badge, ink, fog }) {
   const make = (id, style) => {
     let e = document.getElementById(id);
     if (!e) {
@@ -137,6 +137,22 @@ function draw({ x, y, paused, mood, ghosts, badge, ink }) {
       document.documentElement.appendChild(e);
       requestAnimationFrame(() => { e.style.transform = `translate(${g.x}px, ${g.y}px)`; });
     }
+  }
+  if (fog) {
+    // Covers the parts the agent has not received, from each heading to the next one.
+    document.querySelectorAll('.__agentic_human_fog').forEach(e => e.remove());
+    const heads = Array.from(document.querySelectorAll('h1, h2, h3, h4'));
+    heads.forEach((h, i) => {
+      if (!fog.includes(h.innerText.replace(/\s+/g, ' ').trim())) return;
+      const top = h.getBoundingClientRect(), next = heads[i + 1]?.getBoundingClientRect(), area = (h.parentElement || h).getBoundingClientRect();
+      const e = document.createElement('div');
+      e.className = '__agentic_human_fog';
+      e.setAttribute('aria-hidden', 'true');
+      const height = Math.max(top.height, (next && next.top > top.top ? next.top : area.bottom) - top.top);
+      Object.assign(e.style, { position: 'fixed', pointerEvents: 'none', zIndex: '2147483645', left: `${area.left}px`, top: `${top.top}px`, width: `${area.width}px`, height: `${height}px`,
+        background: 'repeating-linear-gradient(45deg, rgba(120,130,145,.45) 0 10px, rgba(120,130,145,.3) 10px 20px)' });
+      document.documentElement.appendChild(e);
+    });
   }
   if (badge !== undefined) {
     const e = make('__agentic_human_badge', { top: '12px', left: '50%', transform: 'translateX(-50%)', font: '14px system-ui', padding: '6px 14px', borderRadius: '8px', background: '#222', color: '#fff' });

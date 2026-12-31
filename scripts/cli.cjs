@@ -8,6 +8,8 @@ const { dataDir } = require('./proxy.cjs');
 const HELP = `agentic-human: see and approve what your browser agent really sends
 
   mcp [Playwright MCP options]          Start the MCP server (your client runs this)
+      --session <name>                  A separate browser, to run several agents side by side
+      --extension                       Your own open Chrome, through the Playwright Extension
   init [client] [--write]               Show, or write, the settings for a client:
                                         ${'claude, cursor, vscode, codex, gemini, windsurf, claude-desktop'}
   doctor                                Check this computer
@@ -15,7 +17,10 @@ const HELP = `agentic-human: see and approve what your browser agent really send
   log [show | html | clip | verify | head] [file]
                                         The newest run, unless you name a file
   recipe [list | test <name>]           Saved recipes, or one as a Playwright test
-  routine [list | add <name> --recipe <r> --at 09:00 [--days mon,tue] | remove <name> | run]
+  routine add <name> --at 09:00 [--days mon,tue]
+        --recipe <recipe>               Repeat recorded steps, without a model
+        --task "..." --agent "claude -p"  Or give your own agent program a task
+  routine [list | remove <name> | run]
   outreach <name> --list people.csv --template message.txt
   practice [port]                       Local practice pages, the attack suite and the stop drill
 
@@ -135,12 +140,11 @@ async function ownProxy() {
 
 async function routine([what = 'list', name], o) {
   const r = require('./routines.cjs'), dir = dataDir();
-  if (what === 'list') return say(Object.entries(r.list(dir)).map(([n, x]) => `${n}: "${x.recipe}" at ${x.at} on ${x.days.join(',')}`).join('\n') || 'No routines.');
+  if (what === 'list') return say(Object.entries(r.list(dir)).map(([n, x]) => `${n}: ${x.recipe ? `recipe "${x.recipe}"` : `"${x.task}" with ${x.agent}`} at ${x.at} on ${x.days.join(',')}`).join('\n') || 'No routines.');
   if (what === 'remove') { r.remove(dir, name); return say(`Removed ${name}.`); }
   if (what === 'add') {
-    if (!name || !o.recipe) throw new Error('Use: routine add <name> --recipe <recipe> --at 09:00');
-    if (!require('./recipe.cjs').listRecipes(dir).includes(o.recipe)) throw new Error(`There is no recipe "${o.recipe}"`);
-    r.add(dir, name, { recipe: o.recipe, at: o.at, days: o.days, values: o.values && JSON.parse(o.values) });
+    if (o.recipe && !require('./recipe.cjs').listRecipes(dir).includes(o.recipe)) throw new Error(`There is no recipe "${o.recipe}"`);
+    r.add(dir, name, { recipe: o.recipe, task: o.task, agent: o.agent, at: o.at, days: o.days, values: o.values && JSON.parse(o.values) });
     return say(`Added. It runs while "agentic-human routine run" is open.`);
   }
   if (what !== 'run') throw new Error(`Unknown: routine ${what}`);
@@ -148,6 +152,7 @@ async function routine([what = 'list', name], o) {
   const { runRecipe } = require('./recipe.cjs');
   for (;;) {
     const done = await r.tick(dir, async x => {
+      if (x.task) return r.runAgent(x);
       const proxy = await ownProxy();
       try { return await runRecipe({ dir, name: x.recipe, values: x.values, call: c => proxy.call(c) }); } finally { proxy.server.stdin.end(); }
     });

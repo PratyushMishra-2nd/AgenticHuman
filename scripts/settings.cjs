@@ -1,6 +1,6 @@
 'use strict';
-// Options shared by the approval hook, the page layer and the command line.
-// Set them before starting Claude Code, for example:
+// Options shared by the proxy, the page layer and the command line.
+// Set them before starting the client, for example:
 //   AGENTIC_HUMAN_ARGS="--allow-host staging.example.org --ignore-hours"
 
 const DEFAULT_HOSTS = ['example.com', 'localhost', '127.0.0.1', '[::1]'];
@@ -49,7 +49,14 @@ function isAllowedUrl(input, hosts = DEFAULT_HOSTS) {
   return hosts.some(h => (h.startsWith('*.') ? host.endsWith(h.slice(1)) : host === h));
 }
 
-const refusal = url => `"${url}" is not on the allowed host list. Only the user can add a host, ` +
-  'by restarting Claude Code with AGENTIC_HUMAN_ARGS="--allow-host <host>".';
+// The address comes from a page or the agent, so only a plain host name goes into a command.
+const hostToAdd = url => {
+  try {
+    const host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(url) ? url : `https://${url}`).hostname;
+    return /^[a-z0-9.-]+$/i.test(host) ? host : '<host>';
+  } catch { return '<host>'; }
+};
+const refusal = url => `"${url}" is not on the allowed host list. Only the user can add a site, ` +
+  `in a terminal: agentic-human site ${hostToAdd(url)}. No restart is needed.`;
 
 module.exports = { DEFAULT_HOSTS, parseArgs, loadSettings, isAllowedUrl, refusal };

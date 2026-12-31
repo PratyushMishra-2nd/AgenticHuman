@@ -15,7 +15,7 @@ const WINDOW = `
     Object.defineProperty(Navigator.prototype, name, { get: (() => value).bind(null), configurable: true });
   globalThis.Navigator = Navigator;
   globalThis.navigator = new Navigator();
-  globalThis.document = { scripts: [], getElementById: () => null, querySelectorAll: () => [] };
+  globalThis.document = { scripts: [], querySelector: () => null, querySelectorAll: () => [] };
 `;
 function page(setup = '') {
   const context = vm.createContext({});
@@ -45,7 +45,7 @@ test('the plugin reports its own cursor, F9 hook, headless agent and patched fun
   const report = run(page(`
     window.__agenticHumanKey = true;
     window.__agenticHumanPause = () => {};
-    document.getElementById = id => (id === '__agentic_human_cursor' ? {} : null);
+    document.querySelector = s => (s === '#__agentic_human_cursor' ? {} : null);
     document.scripts = [{ src: 'chrome-extension://abc/x.js', textContent: '' }];
     Object.defineProperty(Navigator.prototype, 'userAgent', { get: (() => 'HeadlessChrome/140').bind(null) });
     navigator.platform2 = 1;

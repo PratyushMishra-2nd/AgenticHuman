@@ -54,6 +54,24 @@ function playwrightCommand() {
   return process.platform === 'win32' && fs.existsSync(cli) ? [process.execPath, [cli, ...args]] : ['npx', args];
 }
 
+/**
+ * Which browser to use. --session <name> keeps a separate profile, so that several agents can
+ * run side by side. With --extension or --cdp-endpoint it is a browser the user already has open.
+ */
+function browserArgs(dir, given) {
+  const args = [...given], at = args.findIndex(a => /^--session(=|$)/.test(a));
+  let session = '';
+  if (at >= 0) {
+    session = args[at].includes('=') ? args[at].split('=')[1] : args[at + 1];
+    if (!/^[\w-]{1,40}$/.test(session || '')) throw new Error('--session needs a name of letters, numbers, - and _');
+    args.splice(at, args[at].includes('=') ? 1 : 2);
+  }
+  const has = (...names) => args.some(a => names.includes(a.split('=')[0]));
+  const extension = has('--extension', '--cdp-endpoint');
+  if (!extension && !has('--user-data-dir', '--isolated')) args.unshift('--user-data-dir', path.join(dir, session ? `profile-${session}` : 'profile'));
+  return { args, extension };
+}
+
 const windowOptions = env => ({
   ...(env.AGENTIC_HUMAN_APPROVAL_LISTEN && { listenOn: env.AGENTIC_HUMAN_APPROVAL_LISTEN }),
   ...(env.AGENTIC_HUMAN_APPROVAL_HOST && { host: env.AGENTIC_HUMAN_APPROVAL_HOST }),
@@ -76,7 +94,7 @@ class Proxy {
 
   async start() {
     const gate = this.gate;
-    this.link = await listen(Object.fromEntries(['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected']
+    this.link = await listen(Object.fromEntries(['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread']
       .map(name => [name, args => gate[name](...(args || []))])));
     await this.window.start();
     // Only when asked to listen elsewhere: the user has to open this address by hand there.
@@ -84,10 +102,10 @@ class Proxy {
     process.stderr.write('AgenticHuman: ready. Questions the client cannot show open in a page on this computer.\n');
 
     const [command, base] = this.command || playwrightCommand();
-    const profile = path.join(this.dir, 'profile');
-    this.server = spawn(command, [...base, '--user-data-dir', profile, '--config', path.join(__dirname, 'mcp-config.json'),
-      '--init-page', path.join(__dirname, 'calm-page.cjs'), '--timeout-action', '10000', ...this.args],
-    { stdio: ['pipe', 'pipe', 'inherit'], env: { ...this.env, AGENTIC_HUMAN_GATE: this.link.address } });
+    const { args, extension } = browserArgs(this.dir, this.args);
+    this.server = spawn(command, [...base, '--config', path.join(__dirname, 'mcp-config.json'),
+      '--init-page', path.join(__dirname, 'calm-page.cjs'), '--timeout-action', '10000', ...args],
+    { stdio: ['pipe', 'pipe', 'inherit'], env: { ...this.env, AGENTIC_HUMAN_GATE: this.link.address, ...(extension && { AGENTIC_HUMAN_OWN_BROWSER: '1' }) } });
     this.server.on('error', e => { process.stderr.write(`AgenticHuman: cannot start Playwright MCP: ${e.message}\n`); this.close(1); });
     this.server.on('exit', code => this.close(code || 0));
     this.server.stdin.on('error', () => {});
@@ -229,4 +247,4 @@ class Proxy {
 
 const dataDir = (env = process.env) => env.AGENTIC_HUMAN_HOME || path.join(os.homedir(), '.agentic-human');
 
-module.exports = { Proxy, HUMAN_TOOLS, dataDir, playwrightCommand, text };
+module.exports = { Proxy, HUMAN_TOOLS, dataDir, playwrightCommand, browserArgs, text };

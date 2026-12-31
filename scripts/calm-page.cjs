@@ -28,7 +28,7 @@ const PATCHED = Symbol.for('agentic-human.patched');
 
 const sleep = ms => (ms > 0 ? new Promise(r => setTimeout(r, ms)) : undefined);
 const stopped = reason => new Error(`Stopped: ${reason}`);
-const REMOTE = ['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected'];
+const REMOTE = ['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread'];
 
 class Layer {
   constructor({ gate, policy = new Policy(), env = process.env }) {
@@ -36,6 +36,7 @@ class Layer {
     const { seed } = policy.rules;
     this.random = seed === null ? () => Math.random() : seeded(Number(seed));
     this.held = false; // clutch
+    this.typed = []; // the last texts typed, for the WebSocket guard
     this.userControl = false;
     this.binding = `k${crypto.randomBytes(9).toString('hex')}`;
   }
@@ -115,6 +116,7 @@ class Layer {
         return route.fallback();
       });
       await context.route('**/*', route => this.onRequest(context, route));
+      if (this.policy.rules.webSockets) await context.routeWebSocket?.(/.*/, socket => this.onSocket(context, socket));
     }
     // Redirects are not routed again, so leave a disallowed page as soon as it loads.
     const leave = async url => {
@@ -173,6 +175,31 @@ class Layer {
     return info.navigation || info.type === 'document' ? route.fulfill({ status: 204, body: '' }).catch(() => {}) : route.abort('blockedbyclient').catch(() => {});
   }
 
+  /**
+   * Chats often send over a socket that is already open. Text the agent typed may only leave
+   * that way if the user approved it. Everything else on the socket passes, and binary
+   * messages cannot be read.
+   */
+  onSocket(context, socket) {
+    const url = socket.url();
+    let page = '';
+    try { page = context.pages().map(p => p.url()).find(u => sameSite(url, u)) || ''; } catch {}
+    const server = socket.connectToServer();
+    let turn = Promise.resolve(); // keeps the messages in order
+    socket.onMessage(message => {
+      const text = typeof message === 'string' ? clean(message).toLowerCase() : '';
+      const typed = this.userControl ? [] : this.typed.filter(t => text.includes(t) || text.includes(JSON.stringify(t).slice(1, -1)));
+      turn = turn.then(async () => {
+        if (typed.length) {
+          const verdict = await this.gate.checkRequest({ method: 'WebSocket', url, page: page || url, readable: true, fields: typed.map(value => ({ name: 'text', value })) })
+            .catch(() => ({ ok: false }));
+          if (!verdict.ok) return;
+        }
+        server.send(message);
+      });
+    });
+  }
+
   /** Runs one input, then waits for the requests it caused and says what became of them. */
   async watched(page, verdict, input) {
     const context = page.context?.(), watch = context && this.contexts.get(context);
@@ -196,7 +223,7 @@ class Layer {
     return result;
   }
   async shot(page) {
-    const file = path.join(this.env.AGENTIC_HUMAN_HOME || path.join(os.homedir(), '.agentic-human'), 'log', 'shots', `${Date.now()}.jpg`);
+    const file = this.logFile('shots', 'jpg');
     return page.screenshot({ path: file, type: 'jpeg', quality: 60 }).then(() => file, () => null);
   }
   async meets(page, { text, url, gone }) {
@@ -290,12 +317,16 @@ class Layer {
       facts.flinch = await page.evaluate(findHiddenOrders).then(f => (Array.isArray(f) ? f : []), () => []);
     if (facts.flinch?.length && overlays.flinch) await this.show(page, { ...this.state(page), mood: 'flinch' });
     else if (facts.twins?.length && overlays.ghosts) await this.show(page, { ...this.state(page), mood: 'asking', ghosts: [facts.at, ...facts.twins] });
+    let fog = [];
+    if (overlays.fog && facts.headings?.length && (riskOf(facts.visible) || riskOf(facts.name) || facts.submits))
+      fog = (await this.gate.unread?.(facts.headings)) || [];
+    if (fog.length) await this.show(page, { fog });
     try {
       const verdict = await this.gate.checkAction(facts);
       if (!verdict.ok) throw stopped(verdict.reason);
       return verdict;
     } finally {
-      if (facts.twins?.length) await this.show(page, { ghosts: [] });
+      if (facts.twins?.length || fog.length) await this.show(page, { ghosts: [], fog: [] });
     }
   }
 
@@ -370,6 +401,7 @@ class Layer {
     if (replace) await original.fill.call(locator, '', options);
     // A bare Enter would submit a form or send a chat message without approval.
     const value = tag === 'input' ? text.replace(/\r\n?|\n/g, ' ') : text.replace(/\r\n?/g, '\n');
+    if (clean(value).length > 2) this.typed = [...this.typed, clean(value).toLowerCase()].slice(-20);
     const s = this.speed();
     if (s === SPEEDS.instant || !s.key[1]) {
       if (replace && !value.includes('\n')) return original.fill.call(locator, value, options);
@@ -414,6 +446,10 @@ class Layer {
     await page.exposeBinding(this.binding, (_, what, x, y, chosen) => this.onKey(page, what, x, y, chosen));
     await page.addInitScript(installKeys, this.binding);
     await page.evaluate(installKeys, this.binding).catch(() => {});
+    if (this.policy.rules.video) await page.screencast?.start({ path: this.logFile('video', 'webm') }).catch(e => console.error(`AgenticHuman: no video: ${e.message}`));
+  }
+  logFile(folder, extension) {
+    return path.join(this.env.AGENTIC_HUMAN_HOME || path.join(os.homedir(), '.agentic-human'), 'log', folder, `${Date.now()}-${crypto.randomBytes(2).toString('hex')}.${extension}`);
   }
   async onKey(page, what, x, y, chosen) {
     const state = this.state(page);
@@ -589,6 +625,8 @@ async function initPage({ page }) {
     useLayer(layer);
   })();
   await connecting;
+  // In the user's own browser a tab on another site is left alone: not read, not closed.
+  if (process.env.AGENTIC_HUMAN_OWN_BROWSER) shared.requireAllowed(page);
   shared.current.page = page;
   const front = page.bringToFront.bind(page);
   page.bringToFront = async () => { shared.current.page = page; return front(); };

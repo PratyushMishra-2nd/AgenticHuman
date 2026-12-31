@@ -69,6 +69,8 @@ class Gate {
   }
   /** Values the agent says the user gave it. Its word only, so the card calls it that. */
   fromUser(values) { for (const v of values) this.typed.set(clean(v), 'user'); }
+  /** The headings of a page that the agent has not received. */
+  unread(headings) { return this.seen.length ? headings.filter(h => !this.hasSeen(h)) : []; }
   noteTyped(text) {
     const value = clean(text);
     if (!value) return null;
@@ -281,7 +283,7 @@ class Gate {
       destination: facts.form?.action || facts.href || '', fields: forDisplay(visibleFields(facts.form?.fields)),
       near: facts.near || '', twins: (facts.twins || []).map(t => t.near).filter(Boolean),
       guessed: visibleFields(facts.form?.fields).filter(f => this.typed.get(clean(f.value)) === 'unknown').map(f => f.name),
-      unread: kind === 'commit' && this.seen.length ? (facts.headings || []).filter(h => !this.hasSeen(h)).length : 0, flinch: facts.flinch || [], amount: facts.amount || '',
+      unread: kind === 'commit' && this.unread(facts.headings || []).length, flinch: facts.flinch || [], amount: facts.amount || '',
       repeat: before && { at: before.at, outcome: before.outcome },
     };
     let by = null;
@@ -297,6 +299,7 @@ class Gate {
       answer = await this.ask(card);
       if (answer.decision !== 'allow') {
         this.journal.write('declined', { label, host, kind, note: answer.note });
+        if (answer.remember) this.policy.remember(host, 'deny', label);
         return no(this.refusalText(answer));
       }
       by = 'user';

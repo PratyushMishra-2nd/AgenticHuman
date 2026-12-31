@@ -39,13 +39,10 @@ const fold = label => Array.from(clean(label), c => LOOKALIKE[c] || c).join('');
 
 // "Sign in" opens a login page; the user does the login itself.
 const SAFE_PHRASES = /\b(?:sign|log)[ -]?(?:in|out)\b/gi;
-// "Sent messages" and "Order history" are places, not actions.
-const PLACES = /^(?:messages?|payments?|posts?|invitations?|books?|releases?)$/i;
 
 /** payment, destructive, message, commit, or null. */
 function riskOf(label) {
   for (const text of new Set([clean(label), fold(label)])) {
-    if (PLACES.test(text)) continue;
     const hit = MATCHERS.find(([, re]) => re.test(text.replace(SAFE_PHRASES, '')));
     if (hit) return hit[0];
   }

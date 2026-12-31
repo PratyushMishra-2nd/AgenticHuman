@@ -26,6 +26,8 @@ const DEFAULTS = {
   overlays: { cursor: true, ink: true, ghosts: true, fog: true, flinch: true },
   reviewer: null, // { command: [..] , mode: "advise" | "decide" }
   record: true, // keep an action log
+  webSockets: false, // also hold typed text that leaves over a WebSocket. Replaces the page's WebSocket object
+  video: false, // a .webm of each tab, in the log folder. It can show private data
   screenshots: false, // pictures before and after approved actions, in the log. They can show private data
 };
 const CHOICES = {
@@ -34,6 +36,7 @@ const CHOICES = {
   focus: ['approval', 'always', 'never'],
 };
 const ACCESS = ['write', 'read', 'deny'];
+const KINDS = ['payment', 'destructive', 'message', 'commit'];
 
 const configFile = (env = process.env) =>
   env.AGENTIC_HUMAN_CONFIG || path.join(env.AGENTIC_HUMAN_HOME || path.join(os.homedir(), '.agentic-human'), 'config.json');
@@ -102,9 +105,12 @@ class Policy {
   /** What the file says about an action: allow, ask, deny or null. The strictest match wins. */
   ruling(host, { kind, labels }) {
     const site = this.site(host);
-    const matches = rule => rule === kind || labels.some(l => l && glob(fold(rule)).test(fold(l)));
+    const label = rule => labels.some(l => l && glob(fold(rule)).test(fold(l)));
+    // "OK" allowed in one place must not cover an "OK" that pays: for those, only the kind itself counts.
+    const grave = kind === 'payment' || kind === 'destructive';
+    const matches = list => (site[list] || []).some(rule => rule === kind || (!(grave && list === 'allow') && label(rule)));
     if (site.access === 'deny') return 'deny';
-    return ['deny', 'ask', 'allow'].find(list => (site[list] || []).some(matches)) || null;
+    return ['deny', 'ask', 'allow'].find(matches) || null;
   }
 
   /** Paths the user lets this site write to without asking, such as autosave. */
@@ -115,6 +121,9 @@ class Policy {
   /** Adds one site rule. Only called after the user agreed outside the page. */
   remember(host, list, rule) {
     if (this.fixed) return;
+    // A page chooses its own labels. One called "*" or "message" must not become a rule for everything.
+    if (list !== 'access' && list !== 'writes' && (rule.includes('*') || KINDS.includes(rule.toLowerCase()))) return;
+    if (list === 'writes' && rule.includes('*')) return;
     const raw = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {};
     const site = ((raw.sites ||= {})[host] ||= {});
     if (list === 'access') site.access = rule;

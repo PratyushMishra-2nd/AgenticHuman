@@ -56,6 +56,12 @@ test('hidden names, long labels, unnamed buttons and other alphabets are seen', 
   for (const l of ['Inbox', 'Sent', 'Sign in', 'Next page', 'Compose', 'Messages']) assert.equal(riskOf(l), null, l);
 });
 
+test('buttons that are one plain verb are asked about, menu entries are not', () => {
+  const { riskOf } = require('../scripts/risk.cjs');
+  assert.deepEqual(['Post', 'Book', 'Release', 'Message'].map(riskOf), ['message', 'payment', 'commit', 'message']);
+  for (const label of ['Posts', 'Messages', 'Books', 'Sent', 'Order history', 'Sign in']) assert.equal(riskOf(label), null, label);
+});
+
 test('every spelling of Enter is Enter', async () => {
   for (const key of ['Enter', 'NumpadEnter', '\r', '\n', 'Control+\r']) assert.ok(isSubmitKey(key), JSON.stringify(key));
   const { gate } = makeGate();
