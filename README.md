@@ -283,6 +283,7 @@ git clone https://github.com/PratyushMishra-2nd/AgenticHuman
 cd AgenticHuman
 npm install
 npm test
+node test/live.cjs    # opens Chrome and tries every practice attack
 ```
 
 Design reasons and sources: [docs/research.md](docs/research.md). Code and ideas from others:
