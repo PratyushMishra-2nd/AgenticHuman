@@ -61,6 +61,30 @@ function readJson(file, fallback) {
   return JSON.parse(text);
 }
 
+// Several sessions may count at once. mkdir is atomic on every platform.
+const sleepSync = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function withLock(lock, work) {
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  for (const start = Date.now(); ;) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (e) {
+      if (!['EEXIST', 'EPERM'].includes(e.code)) throw e;
+      let age = 0;
+      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch {}
+      if (age > 10_000) fs.rmSync(lock, { recursive: true, force: true }); // left by a crash
+      else if (Date.now() - start > 15_000) throw new Error('The action counts are locked by another session');
+      else sleepSync(5 + Math.random() * 20);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    fs.rmSync(lock, { recursive: true, force: true });
+  }
+}
+
 function loadConfig(overrides = {}) {
   const config = {
     ...DEFAULTS,
@@ -91,9 +115,9 @@ class HumanBehaviorScheduler {
     this.random = random;
   }
 
-  static forDataDir(dir, { env = process.env, ignoreHours = false } = {}) {
+  static forDataDir(dir, { env = process.env, ignoreHours = false, defaults = {} } = {}) {
     const overrides = readJson(env.AGENTIC_HUMAN_LIMITS || path.join(dir, 'limits.json'), {});
-    return new HumanBehaviorScheduler({ file: path.join(dir, 'scheduler.json'), config: overrides, ignoreHours });
+    return new HumanBehaviorScheduler({ file: path.join(dir, 'scheduler.json'), config: { ...defaults, ...overrides }, ignoreHours });
   }
 
   load() {
@@ -164,7 +188,11 @@ class HumanBehaviorScheduler {
   }
 
   /** Count an action that ran and draw the gap before the next one. */
-  record(category, { host = 'unknown', key } = {}) {
+  record(category, action) {
+    return withLock(`${this.file}.lock`, () => this.recordLocked(category, action));
+  }
+
+  recordLocked(category, { host = 'unknown', key } = {}) {
     const at = this.now();
     const state = this.load();
     if (this.isDuplicate(key, state, at)) return; // the same action reported twice

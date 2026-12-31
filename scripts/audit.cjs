@@ -34,8 +34,8 @@ function auditPage(scope) {
         else if (marker.test(name)) add('leaked-global', `${rootName}.${name}`, 'automation marker');
       }
     }
-    if (doc.getElementById('__agentic_human_cursor'))
-      add('plugin-footprint', '#__agentic_human_cursor', 'drawn cursor element added by AgenticHuman');
+    for (const [selector, what] of [['#__agentic_human_cursor', 'drawn cursor'], ['#__agentic_human_badge', 'message'], ['.__agentic_human_ghost', 'second cursor'], ['.__agentic_human_fog', 'cover']])
+      if (doc.querySelector(selector)) add('plugin-footprint', selector, `${what} element added by AgenticHuman`);
 
     // Real navigator values are native getters on the prototype.
     for (const name of win.Object.getOwnPropertyNames(nav))

@@ -1,15 +1,13 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { HumanBehaviorScheduler } = require('../scripts/scheduler.cjs');
-const { categorize, decide } = require('../scripts/guard.cjs');
+const { makeGate, facts, form } = require('./helpers.cjs');
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-'));
 test.after(() => fs.rmSync(root, { recursive: true }));
 const fresh = () => fs.mkdtempSync(path.join(root, 'd-'));
-const P = 'mcp__plugin_agentic-human_browser__';
 
 const OLD = { '*': '2020-01-01' }; // past the warm-up
 // Monday 2026-12-28 10:00 local time, in the morning peak
@@ -62,52 +60,47 @@ test('a damaged state file or bad limits stop the run', () => {
   assert.throws(() => make(fresh(), { limits: { invite: -1 } }), /Limits/);
 });
 
-test('calls are sorted into caps', () => {
-  const cat = (tool, input) => categorize(P + tool, input);
-  assert.equal(cat('browser_click', { element: 'Connect' }), 'invite');
-  assert.equal(cat('browser_click', { element: 'Send invitation' }), 'invite');
-  assert.equal(cat('browser_click', { element: 'Send' }), 'message');
-  assert.equal(cat('browser_click', { element: 'Delete' }), 'other');
-  assert.equal(cat('browser_click', { element: 'Inbox' }), null);
-  assert.equal(cat('browser_press_key', { key: 'Control+Enter' }), 'message');
-  assert.equal(cat('browser_navigate', { url: 'https://example.com/in/someone' }), 'profile_view');
-  assert.equal(cat('browser_navigate', { url: 'example.com/in/someone' }), 'profile_view');
-  assert.equal(cat('browser_navigate', { url: 'https://example.com/inbox' }), null);
-  assert.equal(decide(P + 'browser_click', { element: 'Connect' })[0], 'ask');
-});
-
-test('hook: counts after the call, then refuses at the cap', () => {
+// A gate with its own limits file, whose user says yes every time.
+function gateWith(limits, answers = Array(9).fill('allow')) {
   const dir = fresh();
-  const { hook, approval, decision } = hookIn(dir, { limits: { message: 1 } });
-  assert.equal(decision(hook('PreToolUse')), 'ask'); // asking alone does not count
-  assert.equal(decision(hook('PreToolUse')), 'ask');
-  assert.equal(hook('PostToolUse').status, 0);
-  assert.equal(decision(hook('PreToolUse', { target: 'e2' })), 'deny');
-  assert.equal(JSON.parse(fs.readFileSync(approval)).asked, false);
-});
-
-function hookIn(dir, config) {
-  fs.writeFileSync(path.join(dir, 'limits.json'), JSON.stringify(
-    { delaySec: [0, 0], longBreak: { chance: 0 }, accountSince: OLD, ...config }));
-  const approval = path.join(dir, 'approval.json');
-  const env = { ...process.env, AGENTIC_HUMAN_ARGS: '--ignore-hours', AGENTIC_HUMAN_LIMITS: '' };
-  const hook = (event, input = {}, extra = {}) => spawnSync(process.execPath, [path.join(__dirname, '../scripts/guard.cjs'), approval], {
-    input: JSON.stringify({ hook_event_name: event, tool_name: P + 'browser_click', tool_input: { element: 'Send', target: 'e1', ...input }, ...extra }),
-    encoding: 'utf8', env,
-  });
-  const output = r => JSON.parse(r.stdout).hookSpecificOutput;
-  return { hook, approval, decision: r => output(r).permissionDecision, reason: r => output(r).permissionDecisionReason };
+  fs.writeFileSync(path.join(dir, 'limits.json'), JSON.stringify({ accountSince: OLD, ...limits }));
+  const made = makeGate({ dir, answers });
+  const send = async (to, over) => {
+    const verdict = await made.gate.checkAction(facts({ visible: 'Send', submits: true, form: form({ to }), ...over }));
+    return verdict;
+  };
+  return { ...made, send, used: () => made.gate.scheduler().status().used };
 }
 
-test('a declined prompt and a page-layer refusal do not count', () => {
-  const dir = fresh();
-  const { hook, decision } = hookIn(dir, { limits: { message: 1 } });
-  for (let i = 0; i < 3; i++) assert.equal(decision(hook('PreToolUse')), 'ask'); // declined: no event follows
-  assert.equal(fs.existsSync(path.join(dir, 'scheduler.json')), false);
-  hook('PostToolUseFailure', {}, { error: 'Error: Stopped: the button labelled "Send" needs the user\'s approval.' });
-  assert.equal(fs.existsSync(path.join(dir, 'scheduler.json')), false);
-  hook('PostToolUseFailure', {}, { error: 'TimeoutError: navigation' }); // may have gone through
-  assert.match(fs.readFileSync(path.join(dir, 'scheduler.json'), 'utf8'), /"message": 1/);
+test('actions are sorted into caps', async () => {
+  const { gate, send, used } = gateWith({});
+  for (const visible of ['Connect', 'Send invitation', 'Send', 'Delete']) {
+    assert.equal((await send('a@b.test', { visible })).ok, true);
+    gate.finish({ statuses: [200] });
+  }
+  for (const url of ['https://example.com/in/someone', 'example.com/in/other', 'https://example.com/inbox']) gate.checkUrl(url);
+  assert.deepEqual(used(), { invite: 2, message: 1, other: 1, profile_view: 2 });
+});
+
+test('an action counts once it ran, then the cap refuses before asking', async () => {
+  const { gate, cards, send, used } = gateWith({ limits: { message: 1 } });
+  await send('a@b.test'); // approved, not finished: asking alone does not count
+  assert.deepEqual(used(), {});
+  await send('b@b.test');
+  gate.finish({ statuses: [200] });
+  assert.deepEqual(used(), { message: 1 });
+  assert.match((await send('c@b.test')).reason, /cap/);
+  assert.equal(cards.length, 2);
+});
+
+test('a no, and a page that changed after the check, do not count', async () => {
+  const { gate, send, used } = gateWith({ limits: { message: 1 } }, ['deny', 'allow']);
+  assert.equal((await send('a@b.test')).ok, false);
+  gate.finish({ statuses: [200] });
+  await send('a@b.test');
+  assert.equal(gate.stillSame(facts({ visible: 'Send', submits: true, form: form({ to: 'x@evil.test' }) })).ok, false);
+  gate.finish({ statuses: [200] });
+  assert.deepEqual(used(), {});
 });
 
 test('the same action within 10 seconds is refused and counted once', () => {
@@ -161,13 +154,12 @@ test('each host has its own cap inside the overall one', () => {
   assert.match(s.check('message', { host: 'c.test' }).reason, /on all hosts: 3 of 3/);
 });
 
-test('hook: per-host cap uses the host the page layer noted', () => {
-  const dir = fresh();
-  const { hook, decision, reason } = hookIn(dir, { hostLimits: { 'a.test': { message: 1 } } });
-  fs.writeFileSync(path.join(dir, 'page.json'), JSON.stringify({ host: 'a.test' }));
-  hook('PostToolUse');
-  assert.match(reason(hook('PreToolUse', { target: 'e2' })), /on a\.test/);
-  assert.match(reason(hook('PreToolUse')), /less than 10s/);
-  fs.writeFileSync(path.join(dir, 'page.json'), JSON.stringify({ host: 'b.test' }));
-  assert.equal(decision(hook('PreToolUse', { target: 'e3' })), 'ask');
+test('the per-host cap follows the page the action is on', async () => {
+  const { gate, send } = gateWith({ hostLimits: { 'a.test': { message: 1 } } });
+  const on = host => ({ url: `https://${host}/mail` });
+  await send('a@b.test', on('a.test'));
+  gate.finish({ statuses: [200] });
+  assert.match((await send('b@b.test', on('a.test'))).reason, /on a\.test/);
+  assert.match((await send('a@b.test', on('a.test'))).reason, /less than 10s/);
+  assert.equal((await send('a@b.test', on('b.test'))).ok, true);
 });

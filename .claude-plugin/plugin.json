@@ -1,29 +1,19 @@
 {
   "name": "agentic-human",
-  "version": "0.2.0",
-  "description": "Browser agent that works at a calm, watchable pace and asks before it sends, pays or deletes.",
+  "version": "0.3.0",
+  "description": "See and approve what your browser agent really sends. A visible browser at a pace you can follow.",
   "repository": "https://github.com/PratyushMishra-2nd/AgenticHuman",
   "license": "MIT",
   "mcpServers": {
     "browser": {
-      "command": "npx",
+      "command": "node",
       "args": [
-        "--prefer-offline",
-        "-y",
-        "@playwright/mcp@0.0.83",
-        "--user-data-dir",
-        "${CLAUDE_PLUGIN_DATA}/profile",
-        "--config",
-        "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-config.json",
-        "--init-page",
-        "${CLAUDE_PLUGIN_ROOT}/scripts/calm-page.cjs",
-        "--timeout-action",
-        "10000"
+        "${CLAUDE_PLUGIN_ROOT}/scripts/cli.cjs",
+        "mcp"
       ],
       "env": {
-        "AGENTIC_HUMAN_SPEED": "${AGENTIC_HUMAN_SPEED:-calm}",
-        "AGENTIC_HUMAN_ARGS": "${AGENTIC_HUMAN_ARGS:-}",
-        "AGENTIC_HUMAN_STATE": "${CLAUDE_PLUGIN_DATA}/approval.json"
+        "AGENTIC_HUMAN_SPEED": "${AGENTIC_HUMAN_SPEED:-}",
+        "AGENTIC_HUMAN_ARGS": "${AGENTIC_HUMAN_ARGS:-}"
       }
     }
   }

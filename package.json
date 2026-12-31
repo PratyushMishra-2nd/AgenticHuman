@@ -1,0 +1,36 @@
+{
+  "name": "agentic-human",
+  "version": "0.3.0",
+  "description": "See and approve what your browser agent really sends. Works with any MCP client and with your own Playwright code.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/PratyushMishra-2nd/AgenticHuman.git"
+  },
+  "bin": {
+    "agentic-human": "scripts/cli.cjs"
+  },
+  "main": "scripts/index.cjs",
+  "files": [
+    "scripts",
+    "commands",
+    "skills",
+    "practice",
+    ".claude-plugin",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  },
+  "dependencies": {
+    "@playwright/mcp": "0.0.83"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}
