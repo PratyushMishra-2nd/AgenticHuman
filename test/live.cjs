@@ -88,6 +88,18 @@ async function main(args) {
       assert.deepEqual(cards.map(c => c.type), ['plan']);
     });
 
+    await check('a recorded recipe runs again with a new value', async () => {
+      await must('human_record', { action: 'start', name: 'mail' });
+      await mail();
+      answers = ['allow', 'allow'];
+      await click('Send');
+      await must('human_record', { action: 'save' });
+      const text = await must('human_replay', { name: 'mail', values: { to: 'cy@example.test' } });
+      assert.match(text, /^Done/);
+      assert.equal(site.received.length, 2);
+      assert.match(site.received[1].body, /cy%40example\.test/);
+    });
+
     await check('three buttons with one name are told apart', async () => {
       await must('browser_navigate', { url: `${site.url}/drafts` });
       const target = [...(await must('browser_snapshot')).matchAll(/- button "Delete"[^\n]*\[ref=([\w-]+)\]/g)][1][1];

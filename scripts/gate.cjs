@@ -230,7 +230,8 @@ class Gate {
     const labels = [facts.visible, facts.name].filter(Boolean);
     const kinds = [...labels, this.claim.element].map(riskOf);
     const unnamed = !labels.some(l => clean(l));
-    let kind = strongest(kinds);
+    // Putting the cursor in a field called "Message" sends nothing.
+    let kind = facts.action === 'click' && facts.field ? null : strongest(kinds);
     let why = kind && 'its label';
     if (!kind && facts.action === 'press' && facts.submits && !facts.search) [kind, why] = ['message', 'Enter submits here'];
     if (!kind && facts.payment && (facts.submits || labels.some(isVague))) [kind, why] = ['payment', 'the page asks for payment details'];

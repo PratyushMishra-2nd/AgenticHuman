@@ -251,8 +251,8 @@ measures how fast you react.
 
 ## Limits
 
-- **Early.** The rules, the proxy and the page readers have automated tests. Version 0.3 has not yet been
-  tried in a live Chrome, on real sites, in Docker, or in each client listed above.
+- **Early.** Tested in Chrome on Windows against local practice pages, with a script in place of the AI client.
+  Not yet tried on real sites, in Docker, with `--extension`, or in each client listed above.
 - Requests are checked for ten seconds after an action. A page can send later.
 - Requests a page makes in the background to a **different** site are not held, except in a rehearsal or on a site set
   to `--read`. A site whose own service lives on another domain is not covered.
@@ -284,6 +284,7 @@ cd AgenticHuman
 npm install
 npm test
 node test/live.cjs    # opens Chrome and tries every practice attack
+node test/live-library.cjs    # opens Chrome: library, pause key, sockets, video
 ```
 
 Design reasons and sources: [docs/research.md](docs/research.md). Code and ideas from others:

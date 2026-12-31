@@ -18,6 +18,8 @@ function readFacts(el, { action, key }) {
     node.querySelector?.('img[alt], svg title')?.getAttribute?.('alt') || node.querySelector?.('svg title')?.textContent).slice(0, 400);
 
   const editable = el.isContentEditable || tag === 'textarea' || (tag === 'input' && !control && !/^(checkbox|radio|file|range|color)$/.test(type));
+  // A place to write in. A button that is made editable is still a button.
+  const field = editable && !el.readOnly && (el === node || !found) && !el.closest('a, button, [role=button], [role=menuitem], [role=link]');
   const form = node.form || node.closest('form');
   const press = action === 'press';
   const hint = text([attr(el, 'placeholder'), attr(el, 'aria-label')].join(' '));
@@ -59,7 +61,7 @@ function readFacts(el, { action, key }) {
     }
   const mine = node.getBoundingClientRect();
   return {
-    action, key, url: location.href, visible, name, tag, type, submits, search, payment, editable,
+    action, key, url: location.href, visible, name, tag, type, submits, search, payment, editable, field,
     href: node.closest('a[href], area[href]')?.href || null,
     form: area ? { action: submitter ? new URL(submitter, location.href).href : form ? form.action && String(form.action.href || form.action) || location.href : '', method: ((/^(submit|image)$/.test(type) && attr(node, 'formmethod')) || form?.method || '').toLowerCase(), fields } : null,
     amount: total ? total[1].trim() : '', twins, near: row(node), at: { x: mine.x + mine.width / 2, y: mine.y + mine.height / 2 },
