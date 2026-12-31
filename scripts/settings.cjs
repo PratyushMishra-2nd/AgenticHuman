@@ -4,7 +4,7 @@
 //   AGENTIC_HUMAN_ARGS="--allow-host staging.example.org --ignore-hours"
 
 const DEFAULT_HOSTS = ['example.com', 'localhost', '127.0.0.1', '[::1]'];
-const LOCAL_SCHEMES = new Set(['about:', 'data:', 'chrome-error:']); // no site behind them
+const LOCAL_SCHEMES = new Set(['about:', 'chrome-error:']); // no site behind them. data: can load outside addresses
 
 function parseArgs(argv) {
   const out = { allowHosts: [], ignoreHours: false, headless: false };

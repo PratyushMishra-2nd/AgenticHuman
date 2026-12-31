@@ -146,4 +146,25 @@ function scrollPlan(dy, random = Math.random) {
   return plan;
 }
 
-module.exports = { MOUSE, TYPING, SCROLL, between, clamp, cubicBezier, maxBow, bezierPath, pickPoint, neighbourKey, planSlip, scrollPlan };
+/** Repeatable random numbers (mulberry32) for tests and demos. */
+function seeded(seed) {
+  return () => {
+    let t = (seed = (seed + 0x6d2b79f5) | 0);
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// How different people move. "time" scales every pause, "reach" how long moves take.
+const PERSONALITIES = {
+  steady: { time: 1, reach: 1, typing: 1 },
+  careful: { time: 1.4, reach: 1.25, typing: 1.2 },
+  brisk: { time: 0.6, reach: 0.75, typing: 0.7 },
+  relaxed: { time: 1.2, reach: 1.1, typing: 1.1 },
+};
+
+/** Share of the usual move time: far and small targets take longer (Fitts's law). */
+const reachFactor = (distance, size) => Math.min(1.6, 0.35 + 0.17 * Math.log2(distance / Math.max(8, size) + 1));
+
+module.exports = { seeded, PERSONALITIES, reachFactor, MOUSE, TYPING, SCROLL, between, clamp, cubicBezier, maxBow, bezierPath, pickPoint, neighbourKey, planSlip, scrollPlan };

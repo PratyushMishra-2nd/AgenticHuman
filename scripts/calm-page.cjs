@@ -1,236 +1,444 @@
 'use strict';
-// Loaded by Playwright MCP through --init-page. Slows clicks and typing, draws a
-// visible cursor, keeps the browser on allowed hosts, and refuses risky buttons
-// that never went through approval.
-//
-// The human-like pace exists so a person can follow along and sites are not
-// hammered. This is a safety aid, not a security boundary. It does not hide that
-// the browser is automated and does not try to pass bot checks.
-const fs = require('fs');
+// Runs inside Playwright. Every click, key, drag and tick goes through the gate,
+// is read from the live page again just before it happens, and is paced so that a
+// person can follow. Requests the action causes are held until they match what the
+// user saw. Loaded by Playwright MCP (--init-page) and by the library (index.cjs).
+const crypto = require('crypto');
+const os = require('os');
 const path = require('path');
-const { isRisky, isSearch } = require('./risk.cjs');
-const { HumanBehaviorScheduler, fingerprint } = require('./scheduler.cjs');
-const { loadSettings, isAllowedUrl, refusal } = require('./settings.cjs');
-const { TYPING, between, bezierPath, pickPoint, planSlip, scrollPlan } = require('./human-input.cjs');
+const { riskOf, clean, normalizeKey, isSubmitKey } = require('./risk.cjs');
+const { isAllowedUrl, refusal } = require('./settings.cjs');
+const { Policy } = require('./policy.cjs');
+const { isWrite, parseBody, sameSite, siteKey, hostOf } = require('./requests.cjs');
+const { connect } = require('./link.cjs');
+const { readFacts, findHiddenOrders, clickArea, draw, installKeys } = require('./in-page.cjs');
+const { TYPING, between, bezierPath, pickPoint, planSlip, scrollPlan, seeded, PERSONALITIES, reachFactor } = require('./human-input.cjs');
 
 // Milliseconds. "key" is the range between keystrokes, "punct" the pause after punctuation.
 const SPEEDS = {
-  calm:   { think: 1200, glide: 900, key: [50, 200], word: 200, punct: [150, 400], after: 800, press: [40, 120], hover: [100, 300], human: true },
-  normal: { think: 500,  glide: 450, key: [25, 100], word: 80,  punct: [60, 160],  after: 300, press: [30, 80],  hover: [100, 200], human: true },
-  fast:   { think: 100,  glide: 150, key: [5, 15],   word: 0,   punct: [0, 0],     after: 0,   press: [0, 0],    hover: [0, 0],     human: false },
+  calm:    { think: 1200, glide: 900, key: [50, 200], word: 200, punct: [150, 400], after: 800, press: [40, 120], hover: [100, 300], human: true },
+  normal:  { think: 500,  glide: 450, key: [25, 100], word: 80,  punct: [60, 160],  after: 300, press: [30, 80],  hover: [100, 200], human: true },
+  fast:    { think: 100,  glide: 150, key: [5, 15],   word: 0,   punct: [0, 0],     after: 0,   press: [0, 0],    hover: [0, 0],     human: false },
+  instant: { think: 0,    glide: 0,   key: [0, 0],    word: 0,   punct: [0, 0],     after: 0,   press: [0, 0],    hover: [0, 0],     human: false },
 };
-const MAX_HOLD_MS = 150_000; // longer waits are refused instead
 const MAX_TYPING_MS = 90_000; // long texts speed up to stay near this
+const WATCH_MS = 10_000; // requests this long after an action still belong to it
+const TYPEABLE = new Set(['text', 'search', 'email', 'url', 'tel']);
 const PATCHED = Symbol.for('agentic-human.patched');
-const guarded = new WeakSet(); // browser contexts that already filter navigation
-const pages = new WeakMap(); // page -> { x, y, paused }
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const speed = () => SPEEDS[process.env.AGENTIC_HUMAN_SPEED] || SPEEDS.calm;
-const stateOf = page => {
-  if (!pages.has(page)) pages.set(page, { x: 40, y: 40, paused: false });
-  return pages.get(page);
-};
+const sleep = ms => (ms > 0 ? new Promise(r => setTimeout(r, ms)) : undefined);
+const stopped = reason => new Error(`Stopped: ${reason}`);
+const REMOTE = ['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected'];
 
-async function moveCursor(page, point, state = stateOf(page)) {
-  await page.mouse.move(point.x, point.y);
-  await page.evaluate(drawCursor, { ...point, paused: state.paused }).catch(() => {}); // page may be navigating
-}
-
-// Waits in slices. In longer waits the cursor drifts a little around its spot.
-// Nothing moves while paused: the mouse is the user's then.
-async function pace(page, ms) {
-  const state = stateOf(page);
-  for (let left = ms; left > 0;) {
-    const slice = Math.min(left, between(300, 700));
-    await sleep(slice);
-    left -= slice;
-    if (left > 0 && !state.paused && !page.isClosed())
-      await moveCursor(page, { x: state.x + between(-2, 2), y: state.y + between(-2, 2) }).catch(() => {});
+class Layer {
+  constructor({ gate, policy = new Policy(), env = process.env }) {
+    Object.assign(this, { gate, policy, env, pages: new WeakMap(), contexts: new WeakMap() });
+    const { seed } = policy.rules;
+    this.random = seed === null ? () => Math.random() : seeded(Number(seed));
+    this.held = false; // clutch
+    this.userControl = false;
+    this.binding = `k${crypto.randomBytes(9).toString('hex')}`;
   }
-  while (state.paused && !page.isClosed()) await sleep(200);
-}
 
-/* ---------- runs inside the page ---------- */
-
-function drawCursor({ x, y, paused }) {
-  const id = '__agentic_human_cursor';
-  let el = document.getElementById(id);
-  if (!el) {
-    el = document.createElement('div');
-    el.id = id;
-    el.setAttribute('aria-hidden', 'true');
-    Object.assign(el.style, {
-      position: 'fixed', left: '0', top: '0', width: '22px', height: '22px',
-      margin: '-11px 0 0 -11px', borderRadius: '50%', border: '2px solid white',
-      boxShadow: '0 0 0 1px rgba(0,0,0,.5)', pointerEvents: 'none', zIndex: '2147483647',
-    });
-    document.documentElement.appendChild(el);
+  state(page) {
+    if (!this.pages.has(page)) this.pages.set(page, { x: 40, y: 40, paused: false });
+    return this.pages.get(page);
   }
-  el.style.background = paused ? 'rgba(230,120,0,.85)' : 'rgba(30,110,240,.55)';
-  el.style.transform = `translate(${x}px, ${y}px)`;
-}
 
-function installPauseKey() {
-  if (window.__agenticHumanKey) return;
-  window.__agenticHumanKey = true;
-  window.addEventListener('keydown', e => {
-    if (e.key !== 'F9' || !e.isTrusted) return;
-    e.preventDefault();
-    window.__agenticHumanPause();
-  }, true);
-}
+  /** Adaptive: calm where something is at stake, quick while looking around. */
+  speed(kind) {
+    const { pace, personality } = this.policy.rules;
+    const wanted = this.env.AGENTIC_HUMAN_SPEED || pace;
+    const base = SPEEDS[wanted === 'adaptive' ? (kind ? 'calm' : 'normal') : wanted] || SPEEDS.calm;
+    const p = PERSONALITIES[personality];
+    return { ...base, think: base.think * p.time, glide: base.glide * p.reach, after: base.after * p.time, key: base.key.map(n => n * p.typing) };
+  }
 
-function describe(el) {
-  const node = el.closest('button, a, summary, [role=button], [role=menuitem], input') || el;
-  const label = node.getAttribute('aria-label') || node.innerText ||
-    (/^(submit|button|image|reset)$/.test(node.type) && (node.value || node.alt)) || node.title || '';
-  return {
-    tag: el.tagName.toLowerCase(),
-    type: (el.getAttribute('type') || 'text').toLowerCase(),
-    label: label.trim().replace(/\s+/g, ' ').slice(0, 80),
-    href: el.closest('a[href], area[href]')?.href || null,
-    search: el.type === 'search' || !!el.closest('[role=search], [role=searchbox]') ||
-      [el.name === 'q' ? 'search' : '', el.placeholder, el.getAttribute('aria-label')].join(' '),
-    // A slip and Backspace is only safe where nothing completes the text for you.
-    plain: !el.closest('[role=combobox]') &&
-      !['maxlength', 'list', 'aria-autocomplete'].some(a => el.hasAttribute(a)),
-  };
-}
+  /* ---------- drawing and pausing ---------- */
 
-// The first line box of the element, relative to its bounding box. A wrapped link
-// has gaps inside its bounding box, so a point must come from one of its lines.
-function clickArea(el) {
-  const box = el.getBoundingClientRect();
-  const line = el.getClientRects()[0] || box;
-  return {
-    left: line.left - box.left, top: line.top - box.top, width: line.width, height: line.height,
-    borderLeft: el.clientLeft, borderTop: el.clientTop,
-  };
-}
+  async show(page, what) {
+    if (this.policy.rules.overlays.cursor) await page.evaluate(draw, what).catch(() => {}); // the page may be leaving
+  }
+  async moveCursor(page, point, extra) {
+    const state = this.state(page);
+    await page.mouse.move(point.x, point.y);
+    await this.show(page, { x: point.x, y: point.y, paused: state.paused, ...extra });
+  }
 
-/* ---------- approval cross-check ---------- */
+  /** Waits in slices, drifting a little. Nothing moves while the user has the page. */
+  async pace(page, ms) {
+    const state = this.state(page);
+    for (let left = ms; left > 0;) {
+      const slice = Math.min(left, between(300, 700, this.random));
+      await sleep(slice);
+      left -= slice;
+      if (left > 0 && !state.paused && !this.userControl && !page.isClosed())
+        await this.moveCursor(page, { x: state.x + between(-2, 2, this.random), y: state.y + between(-2, 2, this.random) }).catch(() => {});
+    }
+    await this.free(page);
+  }
+  async free(page) {
+    const state = this.state(page);
+    while ((state.paused || this.userControl) && !page.isClosed()) await sleep(200);
+    if (state.taken) {
+      const { heading, chosen } = state.taken;
+      state.taken = null;
+      throw stopped(`the user took the mouse on the way to "${heading}"${chosen ? ` and clicked "${chosen}"` : ''}. Take a new snapshot and go on from what they did.`);
+    }
+    const ready = await this.gate.ready();
+    if (!ready.ok) throw stopped(ready.reason);
+  }
 
-function wasAsked() {
-  if (process.env.AGENTIC_HUMAN_GUARD === 'off') return true;
-  try {
-    return JSON.parse(fs.readFileSync(process.env.AGENTIC_HUMAN_STATE, 'utf8')).asked === true;
-  } catch {
-    return false; // no record means no approval
+  /* ---------- hosts and requests ---------- */
+
+  requireAllowed(page) {
+    const url = page.url?.();
+    if (url && !isAllowedUrl(url, this.policy.hosts)) throw stopped(refusal(url));
+  }
+
+  // The gate checks addresses the agent asks for. This also covers links, forms,
+  // popups and redirects followed inside the browser.
+  async guardHosts(page) {
+    const context = page.context();
+    if (!this.contexts.has(context)) {
+      this.contexts.set(context, { until: 0, holds: new Set(), responses: [], failed: 0 });
+      await context.route(url => !isAllowedUrl(url.href, this.policy.hosts), route => {
+        const request = route.request();
+        let mainFrame = true, origin = ''; // a popup's first request has no frame yet
+        try {
+          mainFrame = !request.frame().parentFrame();
+          origin = request.frame().url();
+        } catch {}
+        if (request.isNavigationRequest() && mainFrame) return route.abort('blockedbyclient');
+        // With access "read" nothing may leave for another site either, not even an image.
+        if (this.policy.site(hostOf(origin)).access === 'read' && !sameSite(request.url(), origin)) return route.abort('blockedbyclient');
+        return route.fallback();
+      });
+      await context.route('**/*', route => this.onRequest(context, route));
+    }
+    // Redirects are not routed again, so leave a disallowed page as soon as it loads.
+    const leave = async url => {
+      if (isAllowedUrl(url, this.policy.hosts)) return;
+      console.error(`AgenticHuman: left ${refusal(url)}`);
+      // The page being left must not be able to keep the tab with a "Leave site?" box.
+      const accept = dialog => (dialog.type() === 'beforeunload' ? dialog.accept().catch(() => {}) : undefined);
+      page.on('dialog', accept);
+      try {
+        await page.goto('about:blank').catch(() => {});
+      } finally {
+        page.off('dialog', accept);
+      }
+    };
+    page.on('framenavigated', frame => (frame === page.mainFrame() ? leave(frame.url()) : undefined));
+    await leave(page.url());
+  }
+
+  async onRequest(context, route) {
+    const watch = this.contexts.get(context), request = route.request();
+    const info = { method: request.method(), type: request.resourceType(), navigation: request.isNavigationRequest() };
+    if (!isWrite(info) || this.userControl || Date.now() > watch.until) return route.fallback();
+    let page = '';
+    try { page = request.frame().url(); } catch {}
+    // Statistics and other background traffic to other sites is not held, except in a rehearsal.
+    const background = !info.navigation && info.type !== 'document' && page && !sameSite(request.url(), page);
+    if (background && !watch.rehearsal) return route.fallback();
+
+    const body = parseBody(request.postData(), request.headers()['content-type'] || '');
+    const decide = this.gate.checkRequest({ method: info.method, url: request.url(), page: page || request.url(), ...body })
+      .catch(e => ({ ok: false, reason: e.message }));
+    watch.holds.add(decide);
+    const verdict = await decide;
+    watch.until = Date.now() + WATCH_MS; // time spent asking does not count
+    if (verdict.ok) {
+      if (!verdict.quiet) {
+        watch.pending = (watch.pending || 0) + 1;
+        const settle = failed => async done => {
+          if (done !== request) return;
+          context.off?.('requestfinished', ok);
+          context.off?.('requestfailed', bad);
+          if (failed) watch.failed++;
+          else watch.responses.push((await done.response().catch(() => null))?.status() ?? 0);
+          watch.pending--;
+        };
+        const ok = settle(false), bad = settle(true);
+        context.on?.('requestfinished', ok);
+        context.on?.('requestfailed', bad);
+      }
+      watch.holds.delete(decide);
+      return route.fallback();
+    }
+    watch.refused = verdict;
+    watch.holds.delete(decide);
+    // 204 keeps the page, and what is filled in, where it is.
+    return info.navigation || info.type === 'document' ? route.fulfill({ status: 204, body: '' }).catch(() => {}) : route.abort('blockedbyclient').catch(() => {});
+  }
+
+  /** Runs one input, then waits for the requests it caused and says what became of them. */
+  async watched(page, verdict, input) {
+    const context = page.context?.(), watch = context && this.contexts.get(context);
+    if (!watch) {
+      const result = await input();
+      await this.gate.finish({ url: page.url?.() });
+      return result;
+    }
+    Object.assign(watch, { until: Date.now() + WATCH_MS, responses: [], failed: 0, refused: null, pending: 0, rehearsal: !!verdict.rehearsal });
+    const shots = verdict.approved && this.policy.rules.screenshots ? [await this.shot(page)] : [];
+    const result = await input();
+    const limit = Date.now() + (verdict.approved || verdict.rehearsal ? 2500 : 250);
+    await sleep(120);
+    while (watch.holds.size || ((watch.pending || (verdict.approved && !watch.responses.length && !watch.refused)) && Date.now() < limit)) await sleep(50);
+    if (watch.refused) throw stopped(watch.refused.reason);
+    const expectation = await this.gate.expected?.();
+    const expect = expectation ? await this.meets(page, expectation) : null;
+    await this.gate.finish({ url: page.url(), statuses: watch.responses.filter(Boolean), failed: watch.failed, expect, evidence: expect ? JSON.stringify(expectation) : '',
+      shots: shots.length ? [...shots, await this.shot(page)].filter(Boolean) : [] });
+    if (expect === false) throw stopped(`the result is not what you expected (${JSON.stringify(expectation)}). It is now ${page.url()}. Do not repeat the action. Check what happened and tell the user.`);
+    return result;
+  }
+  async shot(page) {
+    const file = path.join(this.env.AGENTIC_HUMAN_HOME || path.join(os.homedir(), '.agentic-human'), 'log', 'shots', `${Date.now()}.jpg`);
+    return page.screenshot({ path: file, type: 'jpeg', quality: 60 }).then(() => file, () => null);
+  }
+  async meets(page, { text, url, gone }) {
+    for (const end = Date.now() + 6000; ;) {
+      const body = clean(await page.evaluate(() => document.body?.innerText || '').catch(() => '')).toLowerCase();
+      if ((!text || body.includes(clean(text).toLowerCase())) && (!gone || !body.includes(clean(gone).toLowerCase())) && (!url || page.url().includes(url))) return true;
+      if (Date.now() > end) return false;
+      await sleep(200);
+    }
+  }
+
+  /* ---------- moving ---------- */
+
+  async scroll(page, dy) {
+    for (const step of scrollPlan(dy, this.random)) {
+      await page.mouse.wheel(0, step.dy);
+      await this.pace(page, this.speed().human ? step.wait : 0);
+    }
+  }
+  // Scrolls with the wheel towards an element outside the window. The exact
+  // scrollIntoViewIfNeeded afterwards handles inner scroll areas and leftovers.
+  async scrollTowards(locator, options) {
+    const page = locator.page();
+    const view = page.viewportSize?.() || (await page.evaluate(() => ({ width: innerWidth, height: innerHeight })).catch(() => null));
+    if (!view?.height) return;
+    const box = await locator.boundingBox({ timeout: options.timeout });
+    if (box && (box.y < 0 || box.y + box.height > view.height)) await this.scroll(page, box.y + box.height / 2 - view.height / 2);
+  }
+
+  // A short hover with a pixel or two of movement, ending back on the chosen spot.
+  async settle(page, s) {
+    const [low, high] = s.hover;
+    if (!high) return;
+    const state = this.state(page), total = between(low, high, this.random);
+    const nudge = () => (this.random() < 0.5 ? -1 : 1) * between(1, 2, this.random);
+    const { x, y } = state;
+    for (let i = 0; i < 2; i++) {
+      await this.moveCursor(page, { x: x + nudge(), y: y + nudge() });
+      await this.pace(page, total / 2);
+    }
+    await this.moveCursor(page, { x, y });
+  }
+
+  // Moves to a random spot near the middle of the element, along a curve. Returns
+  // that spot as a Playwright "position" option, or null if there is no box.
+  async glideTo(locator, options, { kind, label = '' } = {}) {
+    const page = locator.page(), s = this.speed(kind), state = this.state(page);
+    await this.free(page);
+    if (this.policy.rules.focus === 'always') await page.bringToFront?.().catch(() => {});
+    await this.scrollTowards(locator, options);
+    await locator.scrollIntoViewIfNeeded({ timeout: options.timeout });
+    const box = await locator.boundingBox({ timeout: options.timeout });
+    if (!box) return null;
+    const area = await locator.evaluate(clickArea, undefined, { timeout: options.timeout });
+    const line = area?.width > 0 ? area : { left: 0, top: 0, width: box.width, height: box.height, borderLeft: 0, borderTop: 0 };
+    const point = pickPoint(line, this.random);
+    const inBox = { x: line.left + point.x, y: line.top + point.y };
+    const to = { x: box.x + inBox.x, y: box.y + inBox.y };
+    const time = s.glide * reachFactor(Math.hypot(to.x - state.x, to.y - state.y), Math.min(line.width, line.height));
+    const steps = Math.max(1, Math.round(time / 30));
+    state.heading = label;
+    state.glideStart = Date.now();
+    try {
+      for (const { x, y, pause } of bezierPath(state, to, steps, { viewport: page.viewportSize?.(), flourish: s.human, random: this.random })) {
+        Object.assign(state, { x, y });
+        await this.moveCursor(page, { x, y });
+        await this.pace(page, time / steps);
+        if (pause) await sleep(pause); // hesitation on the way
+      }
+      // Never less time before something risky than the user usually needs to hit pause.
+      const think = s.think * between(0.6, 1.4, this.random);
+      await this.pace(page, kind ? Math.max(think, s.think && (this.reaction || 0) * 1.3) : think);
+    } finally {
+      state.heading = null;
+    }
+    // "position" is measured from inside the border.
+    return { x: Math.max(1, inBox.x - line.borderLeft), y: Math.max(1, inBox.y - line.borderTop) };
+  }
+
+  /* ---------- acting ---------- */
+
+  async facts(locator, action, options, extra = {}) {
+    const facts = await locator.evaluate(readFacts, { action, key: extra.key }, { timeout: options.timeout });
+    return { ...facts, ...extra };
+  }
+
+  /** Asks the gate. Returns its verdict, or throws with a reason the agent can act on. */
+  async approve(page, facts) {
+    const { overlays } = this.policy.rules;
+    if (riskOf(facts.visible) || riskOf(facts.name) || facts.submits)
+      facts.flinch = await page.evaluate(findHiddenOrders).then(f => (Array.isArray(f) ? f : []), () => []);
+    if (facts.flinch?.length && overlays.flinch) await this.show(page, { ...this.state(page), mood: 'flinch' });
+    else if (facts.twins?.length && overlays.ghosts) await this.show(page, { ...this.state(page), mood: 'asking', ghosts: [facts.at, ...facts.twins] });
+    try {
+      const verdict = await this.gate.checkAction(facts);
+      if (!verdict.ok) throw stopped(verdict.reason);
+      return verdict;
+    } finally {
+      if (facts.twins?.length) await this.show(page, { ghosts: [] });
+    }
+  }
+
+  async clutch(page) {
+    await page.bringToFront?.().catch(() => {});
+    if (!this.held) await this.show(page, { badge: 'Hold F8 to let the agent go on' });
+    while (!this.held && !page.isClosed()) await sleep(50);
+    await this.show(page, { badge: '' });
+  }
+
+  /** The way every pointer action goes: read, ask, move, read again, act. */
+  async act(locator, { action, options = {}, extra, input, button = false }) {
+    const page = locator.page();
+    this.requireAllowed(page);
+    await this.free(page);
+    const facts = await this.facts(locator, action, options, extra);
+    if (action === 'click' && facts.href && /^https?:/.test(facts.href)) await this.visit(facts.href);
+    const verdict = await this.approve(page, facts);
+    const s = this.speed(verdict.kind);
+    const position = await this.glideTo(locator, options, { kind: verdict.kind, label: clean(facts.visible) || clean(facts.name) });
+    if (button) await this.settle(page, s);
+    if (verdict.clutch) await this.clutch(page);
+    const same = await this.gate.stillSame(await this.facts(locator, action, options, extra));
+    if (!same.ok) throw stopped(same.reason);
+    const result = await this.watched(page, verdict, () => input(position, s));
+    await this.pace(page, s.after);
+    return result;
+  }
+
+  // Links to other hosts are stopped by the route. This counts profile pages.
+  async visit(href) {
+    if (!isAllowedUrl(href, this.policy.hosts)) return;
+    const open = await this.gate.checkUrl(href);
+    if (!open.ok) throw stopped(open.reason);
+    await sleep(open.waitMs);
+  }
+
+  /** A key that can submit or press something, aimed at whatever has the focus. */
+  async key(page, locator, key, options, input) {
+    this.requireAllowed(page);
+    await this.free(page);
+    const last = normalizeKey(key).split('+').pop();
+    if (/^F[89]$/i.test(last)) throw stopped('F8 and F9 belong to the user.');
+    if (!/^(?:Enter|Space|Delete|Backspace)$/.test(last)) return input();
+    const facts = await this.facts(locator, 'press', options, { key: normalizeKey(key) });
+    // Space and Delete are ordinary typing inside a field. Shift+Enter is a line break there.
+    if (facts.editable && (last !== 'Enter' || /(?:^|\+)Shift\+/.test(normalizeKey(key)))) return input();
+    if (!isSubmitKey(key) && last !== 'Space') { facts.name = 'Delete'; }
+    // On a button or link, Enter and Space are a click.
+    if (!facts.editable) facts.submits = facts.submits && facts.tag !== 'a';
+    const verdict = await this.approve(page, facts);
+    const s = this.speed(verdict.kind);
+    await this.pace(page, s.think);
+    if (verdict.clutch) await this.clutch(page);
+    const again = await this.facts(locator, 'press', options, { key: facts.key });
+    if (facts.name === 'Delete') again.name = 'Delete';
+    if (!facts.editable) again.submits = facts.submits;
+    const same = await this.gate.stillSame(again);
+    if (!same.ok) throw stopped(same.reason);
+    return this.watched(page, verdict, input);
+  }
+
+  async type(locator, text, options, replace, original) {
+    const page = locator.page();
+    this.requireAllowed(page);
+    const { tag, type, plain } = await this.facts(locator, 'type', options);
+    if (tag === 'input' && type === 'password')
+      throw stopped('this is a password field. Ask the user to log in by hand in the browser window.');
+    await this.glideTo(locator, options);
+    // Dates, sliders and the like cannot be typed letter by letter.
+    if (tag === 'input' && !TYPEABLE.has(type)) return original[replace ? 'fill' : 'type'].call(locator, text, options);
+    if (replace) await original.fill.call(locator, '', options);
+    // A bare Enter would submit a form or send a chat message without approval.
+    const value = tag === 'input' ? text.replace(/\r\n?|\n/g, ' ') : text.replace(/\r\n?/g, '\n');
+    const s = this.speed();
+    if (s === SPEEDS.instant || !s.key[1]) {
+      if (replace && !value.includes('\n')) return original.fill.call(locator, value, options);
+    }
+    // Slips only where the whole value can be read back and repaired afterwards.
+    const wanted = this.env.AGENTIC_HUMAN_TYPOS ? this.env.AGENTIC_HUMAN_TYPOS !== 'off' : this.policy.rules.typos;
+    const typos = replace && plain && s.human && wanted && (tag === 'textarea' || (tag === 'input' && type === 'text'));
+    let slipped = false;
+    for (const step of typingPlan(value, s, { typos, random: this.random })) {
+      if (step.newline) await original.press.call(locator, 'Shift+Enter', options);
+      else {
+        if (step.typo) {
+          slipped = true;
+          const wrong = [step.typo, step.late].filter(Boolean); // "late": noticed one letter later
+          for (const char of wrong) {
+            await original.type.call(locator, char, options);
+            await this.pace(page, between(...s.key, this.random));
+          }
+          await this.pace(page, between(150, 450, this.random)); // time to notice
+          for (let n = wrong.length; n > 0; n--) {
+            await original.press.call(locator, 'Backspace', options);
+            await this.pace(page, between(...s.key, this.random));
+          }
+        }
+        await original.type.call(locator, step.text, options);
+      }
+      await this.pace(page, step.wait);
+    }
+    if (slipped && (await locator.inputValue({ timeout: options.timeout })) !== value) await original.fill.call(locator, value, options);
+  }
+
+  /* ---------- one page ---------- */
+
+  async attach(page) {
+    if (this.pages.get(page)?.attached) return;
+    const state = this.state(page);
+    state.attached = true;
+    patchPage(page, this);
+    await this.guardHosts(page);
+    const bringToFront = page.bringToFront.bind(page); // Playwright MCP calls this on tab switch
+    page.bringToFront = async () => (this.policy.rules.focus === 'never' ? undefined : bringToFront());
+    await page.exposeBinding(this.binding, (_, what, x, y, chosen) => this.onKey(page, what, x, y, chosen));
+    await page.addInitScript(installKeys, this.binding);
+    await page.evaluate(installKeys, this.binding).catch(() => {});
+  }
+  async onKey(page, what, x, y, chosen) {
+    const state = this.state(page);
+    if (what === 'pause') {
+      state.paused = !state.paused;
+      if (state.paused && state.heading !== null && state.heading !== undefined) this.learn(Date.now() - state.glideStart);
+      await this.show(page, { x: state.x, y: state.y, paused: state.paused, badge: state.paused ? 'Paused. F9 to go on' : '' });
+    } else if (what === 'hold' || what === 'release') this.held = what === 'hold';
+    else if (what === 'press' && state.heading && Math.hypot(x - state.x, y - state.y) > 12) state.taken = { heading: state.heading, chosen };
+  }
+  learn(ms) {
+    if (ms > 150 && ms < 5000) this.reaction = this.reaction ? this.reaction * 0.7 + ms * 0.3 : ms;
+  }
+  /** Hands the page to the user. Nothing is read or clicked until they give it back. */
+  async setUserControl(page, on, message = '') {
+    this.userControl = on;
+    if (!page) return;
+    if (on && this.policy.rules.focus !== 'never') await page.bringToFront?.().catch(() => {});
+    await this.show(page, { badge: on ? `Your turn: ${message}` : '' });
   }
 }
 
-function requireApproval(what) {
-  if (wasAsked()) return;
-  throw new Error(`Stopped: ${what} needs the user's approval. ` +
-    'Call the tool again with "element" set to the exact label so the user is asked.');
-}
+/* ---------- typing plan ---------- */
 
-/* ---------- pace ---------- */
-
-const dataDir = () => (process.env.AGENTIC_HUMAN_STATE ? path.dirname(process.env.AGENTIC_HUMAN_STATE) : null);
-const hostOf = url => {
-  try { return new URL(url).hostname; } catch { return ''; }
-};
-
-// The approval hook cannot see the page, so tell it which host is in front.
-function notePage(page) {
-  const dir = dataDir(), url = page.url?.() || '';
-  // Blank and error pages have no site: keep the last real host.
-  const host = /^https?:/.test(url) ? hostOf(url) : '';
-  if (!dir || !host) return;
-  try {
-    fs.writeFileSync(path.join(dir, 'page.json'), JSON.stringify({ host }));
-  } catch {} // only used to pick per-host caps
-}
-
-function requireAllowedPage(locator) {
-  const url = locator.page().url?.();
-  if (url && !isAllowedUrl(url, loadSettings().hosts)) throw new Error(`Stopped: ${refusal(url)}`);
-  notePage(locator.page());
-}
-
-// A profile opened through a link counts like one opened by address. The hook
-// cannot see where a link goes, so the cap is applied here. Returns the function
-// that counts the visit, or null if the link is not a profile.
-async function profileVisit(page, href) {
-  const dir = dataDir();
-  if (!dir || !href) return null;
-  const scheduler = HumanBehaviorScheduler.forDataDir(dir, { ignoreHours: loadSettings().ignoreHours });
-  if (!scheduler.isProfile(href)) return null;
-  const visit = { host: hostOf(href), key: fingerprint('profile_view', href) };
-  const slot = scheduler.check('profile_view', visit);
-  if (!slot.ok) throw new Error(`Stopped: ${slot.reason} Skip this profile and tell the user.`);
-  if (slot.waitMs > MAX_HOLD_MS) throw new Error('Stopped: taking a longer break. Tell the user.');
-  await pace(page, slot.waitMs);
-  return () => scheduler.record('profile_view', visit);
-}
-
-/** Wheel scrolling that starts fast, slows down and sometimes backs up a little. */
-async function humanScroll(page, dy) {
-  const calm = speed().human;
-  for (const step of scrollPlan(dy)) {
-    await page.mouse.wheel(0, step.dy);
-    await pace(page, calm ? step.wait : 0);
-  }
-}
-
-// Scrolls with the wheel towards an element outside the window. The exact
-// scrollIntoViewIfNeeded afterwards handles inner scroll areas and leftovers.
-async function scrollTowards(locator, options) {
-  const page = locator.page();
-  const view = page.viewportSize?.() ||
-    (await page.evaluate(() => ({ width: innerWidth, height: innerHeight })).catch(() => null));
-  if (!view?.height) return;
-  const box = await locator.boundingBox({ timeout: options.timeout });
-  if (box && (box.y < 0 || box.y + box.height > view.height))
-    await humanScroll(page, box.y + box.height / 2 - view.height / 2);
-}
-
-// A short hover with a pixel or two of movement, ending back on the chosen spot.
-async function settle(page) {
-  const [low, high] = speed().hover;
-  if (!high) return;
-  const state = stateOf(page);
-  const total = between(low, high);
-  const nudge = () => (Math.random() < 0.5 ? -1 : 1) * between(1, 2);
-  for (const point of [{ x: state.x + nudge(), y: state.y + nudge() }, { x: state.x + nudge(), y: state.y + nudge() }]) {
-    await moveCursor(page, point, state);
-    await pace(page, total / 2);
-  }
-  await moveCursor(page, state, state);
-}
-
-// Moves to a random spot near the middle of the element, along a curve. Returns
-// that spot as a Playwright "position" option, or null if there is no box.
-async function glideTo(locator, options) {
-  const page = locator.page();
-  const s = speed(), state = stateOf(page);
-  // A popup can cover the tab being worked in. The user must see it, and Chrome slows hidden tabs.
-  await page.bringToFront?.().catch(() => {});
-  await scrollTowards(locator, options);
-  await locator.scrollIntoViewIfNeeded({ timeout: options.timeout });
-  const box = await locator.boundingBox({ timeout: options.timeout });
-  if (!box) return null;
-  const area = await locator.evaluate(clickArea, undefined, { timeout: options.timeout });
-  const line = area?.width > 0 ? area : { left: 0, top: 0, width: box.width, height: box.height, borderLeft: 0, borderTop: 0 };
-  const point = pickPoint(line);
-  const inBox = { x: line.left + point.x, y: line.top + point.y };
-  const steps = Math.max(1, Math.round(s.glide / 30));
-  const route = bezierPath(state, { x: box.x + inBox.x, y: box.y + inBox.y }, steps,
-    { viewport: page.viewportSize?.(), flourish: s.human });
-  for (const { x, y, pause } of route) {
-    Object.assign(state, { x, y });
-    await moveCursor(page, { x, y }, state);
-    await pace(page, s.glide / steps);
-    if (pause) await sleep(pause); // hesitation on the way
-  }
-  await pace(page, s.think * between(0.6, 1.4)); // time to see what is about to happen
-  // "position" is measured from inside the border.
-  return { x: Math.max(1, inBox.x - line.borderLeft), y: Math.max(1, inBox.y - line.borderTop) };
-}
-
-function typingPlan(text, s = speed(), { typos = false, random = Math.random } = {}) {
+function typingPlan(text, s = SPEEDS.calm, { typos = false, random = Math.random } = {}) {
   const chars = Array.from(text);
   const pauseAfter = c => (/[.,;:!?\n।]/.test(c) ? between(s.punct[0], s.punct[1], random)
     : c === ' ' ? s.word * between(0.5, 1.5, random) : 0);
@@ -261,169 +469,133 @@ function typingPlan(text, s = speed(), { typos = false, random = Math.random } =
   return plan;
 }
 
-const TYPEABLE = new Set(['text', 'search', 'email', 'url', 'tel']);
+/* ---------- connecting it to Playwright ---------- */
+
+const layers = new WeakMap(); // browser context -> layer, for the library
+let shared = null; // the MCP server has one
+const layerOf = page => {
+  const layer = layers.get(page.context?.()) || shared;
+  if (!layer) throw stopped('the approval service is not connected. Start the browser with "agentic-human mcp".');
+  return layer;
+};
+const useLayer = (layer, context) => (context ? layers.set(context, layer) : (shared = layer));
 
 function patch(proto) {
   if (proto[PATCHED]) return;
-  proto[PATCHED] = true;
+  Object.defineProperty(proto, PATCHED, { value: true });
   const original = {};
-  for (const name of ['click', 'dblclick', 'hover', 'setChecked', 'selectOption', 'fill', 'type', 'press'])
-    original[name] = proto[name];
-
-  const slow = (name, optionsIndex, { guarded: needsCheck = false, aim = true, button = false } = {}) =>
-    async function (...args) {
-      const options = args[optionsIndex] || {};
-      requireAllowedPage(this);
-      let countVisit = null;
-      if (needsCheck) {
-        const { label, href } = await this.evaluate(describe, undefined, { timeout: options.timeout });
-        if (isRisky(label)) requireApproval(`the button labelled "${label}"`);
-        countVisit = await profileVisit(this.page(), href);
-      }
-      const position = await glideTo(this, options);
-      if (button) await settle(this.page());
-      if (aim && position) {
-        const [low, high] = speed().press;
-        args[optionsIndex] = {
-          ...options,
-          position: options.position || position,
-          ...(button && high && { delay: options.delay ?? between(low, high) }),
-        };
-      }
-      let result;
-      try {
-        result = await original[name].apply(this, args);
-      } finally {
-        countVisit?.(); // a failed click may still have opened the profile
-      }
-      await pace(this.page(), speed().after);
-      return result;
+  for (const name of ['click', 'dblclick', 'tap', 'hover', 'setChecked', 'selectOption', 'fill', 'type', 'press', 'dragTo'])
+    if (proto[name]) original[name] = proto[name];
+  // A page this project does not manage keeps Playwright's own behaviour.
+  const managed = (name, run) => {
+    if (!original[name]) return;
+    proto[name] = function (...args) {
+      return shared || layers.has(this.page().context?.()) || process.env.AGENTIC_HUMAN_GATE ? run.call(this, layerOf(this.page()), ...args) : original[name].apply(this, args);
     };
-  proto.click = slow('click', 0, { guarded: true, button: true });
-  proto.dblclick = slow('dblclick', 0, { guarded: true, button: true });
-  proto.hover = slow('hover', 0);
-  proto.setChecked = slow('setChecked', 1);
-  proto.selectOption = slow('selectOption', 1, { aim: false });
-
-  async function typeCalmly(locator, text, options, replace) {
-    requireAllowedPage(locator);
-    const { tag, type, plain } = await locator.evaluate(describe, undefined, { timeout: options.timeout });
-    if (tag === 'input' && type === 'password')
-      throw new Error('Stopped: this is a password field. Ask the user to log in by hand in the browser window.');
-    await glideTo(locator, options);
-    // Dates, sliders and the like cannot be typed letter by letter.
-    if (tag === 'input' && !TYPEABLE.has(type))
-      return original[replace ? 'fill' : 'type'].call(locator, text, options);
-    if (replace) await original.fill.call(locator, '', options);
-    // A bare Enter would submit a form or send a chat message without approval.
-    const value = tag === 'input' ? text.replace(/\r?\n/g, ' ') : text.replace(/\r\n/g, '\n');
-    // Slips only where the whole value can be read back and repaired afterwards.
-    const typos = replace && plain && speed().human && process.env.AGENTIC_HUMAN_TYPOS !== 'off' &&
-      (tag === 'textarea' || (tag === 'input' && type === 'text'));
-    let slipped = false;
-    for (const step of typingPlan(value, speed(), { typos })) {
-      if (step.newline) await original.press.call(locator, 'Shift+Enter', options);
-      else {
-        if (step.typo) {
-          slipped = true;
-          const wrong = [step.typo, step.late].filter(Boolean); // "late": noticed one letter later
-          for (const char of wrong) {
-            await original.type.call(locator, char, options);
-            await pace(locator.page(), between(...speed().key));
-          }
-          await pace(locator.page(), between(150, 450)); // time to notice
-          for (let n = wrong.length; n > 0; n--) {
-            await original.press.call(locator, 'Backspace', options);
-            await pace(locator.page(), between(...speed().key));
-          }
-        }
-        await original.type.call(locator, step.text, options);
+  };
+  const pointer = (name, action, index, { button = false, aim = true } = {}) => managed(name, function (layer, ...args) {
+    const options = args[index] || {};
+    return layer.act(this, { action, options, button, input: (position, s) => {
+      if (aim && position) {
+        args[index] = { ...options, position: options.position || position,
+          ...(button && s.press[1] && { delay: options.delay ?? between(...s.press, layer.random) }) };
       }
-      await pace(locator.page(), step.wait);
-    }
-    if (slipped && (await locator.inputValue({ timeout: options.timeout })) !== value)
-      await original.fill.call(locator, value, options);
+      return original[name].apply(this, args);
+    } });
+  });
+  pointer('click', 'click', 0, { button: true });
+  pointer('dblclick', 'click', 0, { button: true });
+  pointer('tap', 'click', 0);
+  pointer('setChecked', 'check', 1);
+  if (original.setChecked) {
+    proto.check = function (options) { return this.setChecked(true, options); };
+    proto.uncheck = function (options) { return this.setChecked(false, options); };
   }
-  proto.fill = function (text, options = {}) { return typeCalmly(this, text, options, true); };
-  proto.type = function (text, options = {}) { return typeCalmly(this, text, options, false); };
+  managed('hover', async function (layer, options = {}) {
+    layer.requireAllowed(this.page());
+    const position = await layer.glideTo(this, options);
+    const result = await original.hover.call(this, { ...options, ...(position && { position: options.position || position }) });
+    await layer.pace(this.page(), layer.speed().after);
+    return result;
+  });
+  managed('selectOption', async function (layer, values, options = {}) {
+    layer.requireAllowed(this.page());
+    await layer.glideTo(this, options);
+    const result = await original.selectOption.call(this, values, options);
+    await layer.pace(this.page(), layer.speed().after);
+    return result;
+  });
+  managed('dragTo', async function (layer, target, options = {}) {
+    const end = await layer.facts(target, 'drag', options);
+    return layer.act(this, { action: 'drag', options, extra: { target: clean(end.visible) || clean(end.name) || clean(end.near) },
+      input: () => original.dragTo.call(this, target, options) });
+  });
+  managed('fill', function (layer, text, options = {}) { return layer.type(this, text, options, true, original); });
+  managed('type', function (layer, text, options = {}) { return layer.type(this, text, options, false, original); });
   proto.pressSequentially = proto.type;
+  managed('press', function (layer, key, options = {}) {
+    return layer.key(this.page(), this, key, options, () => original.press.call(this, normalizeKey(key), options));
+  });
+}
 
-  proto.press = async function (key, options = {}) {
-    requireAllowedPage(this);
-    if (/(^|\+)(Numpad)?Enter$/.test(key)) {
-      const { search } = await this.evaluate(describe, undefined, { timeout: options.timeout });
-      if (search !== true && !isSearch(search)) requireApproval('pressing Enter in this field');
-      await pace(this.page(), speed().think);
+/** The keyboard, and the shortcuts on the page itself that skip locators. */
+function patchPage(page, layer) {
+  // The focus may be inside a frame, where the outer page only sees the frame itself.
+  const focus = async () => {
+    for (const frame of page.frames?.().slice().reverse() || []) {
+      const found = frame.locator(':focus:not(iframe):not(frame)');
+      if (await found.count().catch(() => 0)) return found.first();
     }
-    return original.press.call(this, key, options);
+    return page.locator('body');
   };
-}
-
-/** Click or type by selector, at the same pace and with the same checks. */
-async function humanClick(page, selector, options) {
-  const locator = page.locator(selector);
-  patch(Object.getPrototypeOf(locator));
-  return locator.click(options);
-}
-async function humanType(page, selector, text, options) {
-  const locator = page.locator(selector);
-  patch(Object.getPrototypeOf(locator));
-  return locator.fill(text, options);
-}
-
-/* ---------- allowed hosts ---------- */
-
-// The hook checks addresses the agent asks for. This also covers links, forms,
-// popups and redirects followed inside the browser.
-async function guardHosts(page) {
-  const { hosts } = loadSettings();
-  const context = page.context();
-  if (!guarded.has(context)) {
-    guarded.add(context);
-    await context.route(url => !isAllowedUrl(url.href, hosts), route => {
-      let mainFrame = true; // a popup's first request has no frame yet
-      try {
-        mainFrame = !route.request().frame().parentFrame();
-      } catch {}
-      return route.request().isNavigationRequest() && mainFrame ? route.abort('blockedbyclient') : route.fallback();
-    });
+  const { keyboard } = page;
+  if (keyboard) {
+    const press = keyboard.press.bind(keyboard), type = keyboard.type.bind(keyboard), down = keyboard.down.bind(keyboard);
+    keyboard.press = async (key, options = {}) => layer.key(page, await focus(), key, {}, () => press(normalizeKey(key), options));
+    keyboard.down = async key => layer.key(page, await focus(), key, {}, () => down(normalizeKey(key)));
+    // Playwright types a line break as Enter.
+    keyboard.type = async (text, options) => {
+      for (const [i, line] of String(text).split(/\r\n?|\n/).entries()) {
+        if (i) await keyboard.press('Shift+Enter');
+        if (line) await type(line, options);
+      }
+    };
   }
-  // Redirects are not routed again, so leave a disallowed page as soon as it loads.
-  const leave = async url => {
-    if (isAllowedUrl(url, hosts)) return notePage(page);
-    console.error(`Calm browser: left ${refusal(url)}`);
-    // The page being left must not be able to keep the tab with a "Leave site?" box.
-    const accept = dialog => (dialog.type() === 'beforeunload' ? dialog.accept().catch(() => {}) : undefined);
-    page.on('dialog', accept);
-    try {
-      await page.goto('about:blank').catch(() => {});
-    } finally {
-      page.off('dialog', accept);
-    }
-  };
-  page.on('framenavigated', frame => (frame === page.mainFrame() ? leave(frame.url()) : undefined));
-  await leave(page.url());
+  for (const name of ['click', 'dblclick', 'tap', 'hover', 'fill', 'type', 'press', 'check', 'uncheck', 'setChecked', 'selectOption'])
+    if (page[name]) page[name] = (selector, ...args) => page.locator(selector)[name](...args);
+  if (page.dragAndDrop) page.dragAndDrop = (from, to, options) => page.locator(from).dragTo(page.locator(to), options);
 }
 
+/** Entry point for Playwright MCP. The proxy passes the address of its gate. */
+let connecting = null;
 async function initPage({ page }) {
   patch(Object.getPrototypeOf(page.locator('html')));
-  await guardHosts(page);
-  const bringToFront = page.bringToFront.bind(page); // Playwright MCP calls this on tab switch
-  page.bringToFront = async () => {
-    await bringToFront();
-    notePage(page);
-  };
-  const state = stateOf(page);
-  // The binding and key listener are visible to the page. /audit-page reports them.
-  await page.exposeBinding('__agenticHumanPause', async () => {
-    state.paused = !state.paused;
-    await page.evaluate(drawCursor, state).catch(() => {});
-  });
-  await page.addInitScript(installPauseKey);
-  await page.evaluate(installPauseKey).catch(() => {});
+  connecting ||= (async () => {
+    if (shared) return;
+    const address = process.env.AGENTIC_HUMAN_GATE;
+    if (!address) throw new Error('Start this browser with "agentic-human mcp": it needs the approval service.');
+    let layer = null;
+    const current = {};
+    const peer = await connect(address, {
+      userControl: ({ on, message }) => layer.setUserControl(current.page, on, message),
+      ink: ({ source }) => layer.show(current.page, { ink: { source } }),
+      reaction: ms => { layer.reaction = ms; },
+      url: () => current.page?.url() || '',
+    });
+    delete process.env.AGENTIC_HUMAN_GATE;
+    const gate = Object.fromEntries(REMOTE.map(name => [name, (...args) => peer.call(name, args)]));
+    layer = new Layer({ gate });
+    layer.current = current;
+    useLayer(layer);
+  })();
+  await connecting;
+  shared.current.page = page;
+  const front = page.bringToFront.bind(page);
+  page.bringToFront = async () => { shared.current.page = page; return front(); };
+  await shared.attach(page);
   if (/HeadlessChrome/.test(await page.evaluate(() => navigator.userAgent).catch(() => '')))
-    console.error('Calm browser: headless mode puts "HeadlessChrome" in the user agent, so sites can see it.');
+    console.error('AgenticHuman: headless mode puts "HeadlessChrome" in the user agent, so sites can see it.');
 }
 
 // Playwright MCP reads the "default" export.
-module.exports = { default: initPage, patch, guardHosts, humanClick, humanType, humanScroll, typingPlan, SPEEDS, MAX_TYPING_MS };
+module.exports = { default: initPage, Layer, patch, patchPage, useLayer, layerOf, typingPlan, SPEEDS, MAX_TYPING_MS, siteKey };
