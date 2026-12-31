@@ -3,10 +3,10 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs'), path = require('node:path');
 const { loadSettings, isAllowedUrl } = require('../scripts/settings.cjs');
-const { decide } = require('../scripts/guard.cjs');
 const { bezierPath, pickPoint, neighbourKey } = require('../scripts/human-input.cjs');
-const { guardHosts, typingPlan, SPEEDS } = require('../scripts/calm-page.cjs');
-const P = 'mcp__plugin_agentic-human_browser__';
+const { typingPlan, SPEEDS, Layer } = require('../scripts/calm-page.cjs');
+const { makeGate } = require('./helpers.cjs');
+const guardHosts = page => { const { gate } = makeGate(); return new Layer({ gate, policy: gate.policy, env: {} }).guardHosts(page); };
 
 test('only example.com and localhost are allowed by default', () => {
   for (const url of ['https://example.com/a', 'example.com', 'localhost:3000/x', 'http://127.0.0.1:8080', 'about:blank'])
@@ -16,29 +16,30 @@ test('only example.com and localhost are allowed by default', () => {
     assert.equal(isAllowedUrl(url), false, url);
 });
 
-test('--allow-host adds exact hosts or subdomains', () => {
+test('--allow-host adds exact hosts or subdomains', async () => {
   const { hosts, ignoreHours } = loadSettings({ AGENTIC_HUMAN_ARGS: '--allow-host staging.test --allow-host=*.qa.test --ignore-hours' });
   assert.equal(ignoreHours, true);
   assert.equal(isAllowedUrl('https://staging.test', hosts), true);
   assert.equal(isAllowedUrl('https://a.qa.test', hosts), true);
   assert.equal(isAllowedUrl('https://a.staging.test', hosts), false);
-  assert.equal(decide(P + 'browser_navigate', { url: 'https://staging.test' }, loadSettings({}))[0], 'deny');
-  assert.equal(decide(P + 'browser_tabs', { action: 'new', url: 'https://other.test' })[0], 'deny');
+  const { gate } = makeGate();
+  assert.equal((await gate.checkTool('browser_navigate', { url: 'https://staging.test' })).ok, false);
+  assert.equal((await gate.checkTool('browser_tabs', { action: 'new', url: 'https://other.test' })).ok, false);
   assert.throws(() => loadSettings({ AGENTIC_HUMAN_ARGS: '--allow-host' }), /host/);
 });
 
-test('the audit marker is swapped for the real script', () => {
-  const [decision, , input] = decide(P + 'browser_evaluate', { function: 'agentic-human:audit' });
-  assert.equal(decision, 'ask');
+test('the audit marker is swapped for the real script', async () => {
+  const { gate, cards } = makeGate({ answers: ['allow'] });
+  const { input } = await gate.checkTool('browser_evaluate', { function: 'agentic-human:audit' });
   assert.match(input.function, /function auditPage/);
-  assert.equal(decide(P + 'browser_evaluate', { function: '() => 1' })[2], undefined);
+  assert.match(cards[0].title, /only reports/);
 });
 
 test('the browser aborts navigation to other hosts and leaves redirected ones', async () => {
   let matches, handle, onNavigate, address = 'about:blank';
   const frame = { url: () => address };
   const page = {
-    context: () => ({ route: async (m, h) => { matches = m; handle = h; } }),
+    context: () => ({ route: async (m, h) => { if (typeof m === 'function') { matches = m; handle = h; } } }),
     on: (event, f) => { if (event === 'framenavigated') onNavigate = f; },
     off: () => {},
     mainFrame: () => frame,
@@ -51,7 +52,7 @@ test('the browser aborts navigation to other hosts and leaves redirected ones', 
   const act = (navigation, parent) => {
     let did;
     handle({
-      request: () => ({ isNavigationRequest: () => navigation, frame: () => ({ parentFrame: () => parent }) }),
+      request: () => ({ isNavigationRequest: () => navigation, url: () => 'https://evil.test/', frame: () => ({ url: () => 'https://example.com/', parentFrame: () => parent }) }),
       abort: () => { did = 'abort'; },
       fallback: () => { did = 'pass'; },
     });
@@ -91,15 +92,15 @@ test('typos are neighbouring keys inside words, and the text itself is unchanged
 test('no launch flag hides automation', () => {
   const config = JSON.parse(fs.readFileSync(path.join(__dirname, '../scripts/mcp-config.json'), 'utf8'));
   assert.deepEqual(config.browser.launchOptions.args, ['--disable-blink-features=']);
-  const plugin = fs.readFileSync(path.join(__dirname, '../.claude-plugin/plugin.json'), 'utf8');
-  assert.match(plugin, /scripts\/mcp-config\.json/);
-  assert.doesNotMatch(plugin, /AutomationControlled|user-agent/);
+  const proxy = fs.readFileSync(path.join(__dirname, '../scripts/proxy.cjs'), 'utf8');
+  assert.match(proxy, /mcp-config\.json/);
+  assert.doesNotMatch(proxy, /AutomationControlled|user-agent/);
 });
 
 // A stand-in page whose goto() raises a dialog, as a "Leave site?" handler would.
 function fakeSite(dialogType) {
   const listeners = {}, log = { routes: 0, handle: null, accepted: 0, address: 'about:blank' };
-  const context = { route: async (_, handle) => { log.routes++; log.handle = handle; } };
+  const context = { route: async (m, handle) => { if (typeof m === 'function') { log.routes++; log.handle = handle; } } };
   const frame = { url: () => log.address };
   const page = {
     context: () => context,
@@ -136,9 +137,10 @@ test('a form posted to an unlisted host is aborted', async () => {
 
 test('a popup to an unlisted host is aborted before it has a frame, and each page is watched', async () => {
   const site = fakeSite();
-  await guardHosts(site.page);
+  const { gate } = makeGate(), layer = new Layer({ gate, policy: gate.policy, env: {} });
+  await layer.guardHosts(site.page);
   const popup = { ...fakeSite().page, context: site.page.context };
-  await guardHosts(popup);
+  await layer.guardHosts(popup);
   assert.equal(site.log.routes, 1);
   assert.equal(send(site.log.handle, () => { throw new Error('frame not ready'); }), 'abort');
 });

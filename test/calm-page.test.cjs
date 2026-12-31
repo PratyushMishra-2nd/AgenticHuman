@@ -1,66 +1,38 @@
 'use strict';
-// Uses a stand-in for Playwright's Locator. No browser is opened.
+// Typing and the entry point. Uses a stand-in for Playwright's Locator, no browser.
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const { patch, typingPlan, SPEEDS, MAX_TYPING_MS } = require('../scripts/calm-page.cjs');
-
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'calm-'));
-const file = path.join(dir, 'approval.json');
-process.env.AGENTIC_HUMAN_STATE = file;
-process.env.AGENTIC_HUMAN_SPEED = 'fast';
-const asked = v => fs.writeFileSync(file, JSON.stringify({ asked: v }));
-test.after(() => fs.rmSync(dir, { recursive: true }));
-
-const page = { isClosed: () => false, evaluate: async () => {}, mouse: { move: async () => {} } };
-function makeLocator(info) {
-  const log = [];
-  class Locator {
-    page() { return page; }
-    async evaluate() { return { tag: 'button', type: 'text', label: '', search: '', ...info }; }
-    async scrollIntoViewIfNeeded() {}
-    async boundingBox() { return { x: 0, y: 0, width: 10, height: 10 }; }
-  }
-  for (const n of ['click', 'dblclick', 'hover', 'setChecked', 'selectOption', 'fill', 'type', 'press'])
-    Locator.prototype[n] = async function (...a) { log.push([n, a[0]]); };
-  patch(Locator.prototype);
-  return [new Locator(), log];
-}
-
-test('a risky button is refused unless the user was asked', async () => {
-  const [l, log] = makeLocator({ label: 'Send' });
-  asked(false);
-  await assert.rejects(l.click(), /approval/);
-  fs.rmSync(file);
-  await assert.rejects(l.click(), /approval/);
-  assert.equal(log.length, 0);
-  asked(true);
-  await l.click();
-  assert.deepEqual(log.map(x => x[0]), ['click']);
-});
+const { typingPlan, SPEEDS, MAX_TYPING_MS } = require('../scripts/calm-page.cjs');
+const { makePage } = require('./helpers.cjs');
+const fast = { AGENTIC_HUMAN_SPEED: 'fast' };
 
 test('fill clears, types letter by letter, and never presses a bare Enter', async () => {
-  const [l, log] = makeLocator({ tag: 'textarea' });
-  await l.fill('Hi\nyo');
-  assert.deepEqual(log, [['fill', ''], ['type', 'H'], ['type', 'i'], ['press', 'Shift+Enter'], ['type', 'y'], ['type', 'o']]);
-  const [input, log2] = makeLocator({ tag: 'input' });
-  await input.fill('a\nb');
-  assert.equal(log2.some(x => x[0] === 'press'), false);
+  const w = makePage({ env: fast, read: () => ({ tag: 'textarea', editable: true }) });
+  await w.locator.fill('Hi\nyo');
+  assert.deepEqual(w.log.map(l => l.slice(0, 2)), [['fill', ''], ['type', 'H'], ['type', 'i'], ['press', 'Shift+Enter'], ['type', 'y'], ['type', 'o']]);
+  for (const text of ['a\nb', 'a\rb']) {
+    const input = makePage({ env: fast, read: () => ({ tag: 'input', type: 'text', editable: true }) });
+    await input.locator.fill(text);
+    assert.deepEqual(input.log.filter(x => x[0] === 'type').map(x => x[1]), ['a', ' ', 'b']);
+    assert.equal(input.log.some(x => x[0] === 'press'), false);
+  }
 });
 
 test('password fields are refused, date fields are filled directly', async () => {
-  const [pw, log] = makeLocator({ tag: 'input', type: 'password' });
-  await assert.rejects(pw.fill('x'), /password/);
-  assert.equal(log.length, 0);
-  const [date, log2] = makeLocator({ tag: 'input', type: 'date' });
-  await date.fill('2027-01-01');
-  assert.deepEqual(log2, [['fill', '2027-01-01']]);
+  const pw = makePage({ read: () => ({ tag: 'input', type: 'password' }) });
+  await assert.rejects(pw.locator.fill('x'), /password/);
+  assert.equal(pw.log.length, 0);
+  const date = makePage({ read: () => ({ tag: 'input', type: 'date' }) });
+  await date.locator.fill('2027-01-01');
+  assert.deepEqual(date.log[0].slice(0, 2), ['fill', '2027-01-01']);
 });
 
 test('Enter needs approval outside search fields', async () => {
-  asked(false);
-  await assert.rejects(makeLocator({ tag: 'textarea' })[0].press('Enter'), /approval/);
-  await makeLocator({ tag: 'input', search: true })[0].press('Enter');
+  const w = makePage({ read: () => ({ tag: 'textarea', editable: true, submits: true }) });
+  await assert.rejects(w.locator.press('Enter'), /said no/);
+  const search = makePage({ read: () => ({ tag: 'input', editable: true, submits: true, search: true }) });
+  await search.locator.press('Enter');
+  assert.equal(search.log.length, 1);
 });
 
 test('typing plan keeps the text and stays within the time limit', () => {
@@ -71,6 +43,15 @@ test('typing plan keeps the text and stays within the time limit', () => {
   const long = typingPlan('word. '.repeat(3000), SPEEDS.calm);
   assert.ok(sum(long) <= MAX_TYPING_MS + 1);
   assert.ok(long.length <= 3000);
+});
+
+test('a seed gives the same path twice, and personalities change the time', async () => {
+  const run = async config => { const w = makePage({ config, env: fast, box: { x: 300, y: 200, width: 80, height: 30 }, read: () => ({ visible: 'Inbox' }) }); await w.locator.click(); return w.moves; };
+  assert.deepEqual(await run({ seed: 7 }), await run({ seed: 7 }));
+  assert.notDeepEqual(await run({ seed: 7 }), await run({ seed: 8 }));
+  const speed = personality => makePage({ config: { personality }, env: {} }).layer.speed('payment');
+  assert.ok(speed('careful').think > speed('brisk').think);
+  assert.ok(makePage({ env: {} }).layer.speed('payment').think > makePage({ env: {} }).layer.speed(null).think, 'slower where something is at stake');
 });
 
 test('exports the default function Playwright MCP looks for', () => {

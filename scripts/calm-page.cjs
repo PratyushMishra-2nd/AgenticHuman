@@ -268,7 +268,7 @@ class Layer {
       }
       // Never less time before something risky than the user usually needs to hit pause.
       const think = s.think * between(0.6, 1.4, this.random);
-      await this.pace(page, kind ? Math.max(think, s.think && (this.reaction || 0) * 1.3) : think);
+      await this.pace(page, kind ? Math.max(think, s.think && (this.reaction || this.policy.rules.reactionMs) * 1.3) : think);
     } finally {
       state.heading = null;
     }

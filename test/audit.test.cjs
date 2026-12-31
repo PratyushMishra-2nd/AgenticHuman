@@ -94,8 +94,8 @@ test('findings are grouped by severity', () => {
   assert.ok(report.findings.every(f => ['high', 'medium', 'info'].includes(f.severity)));
 });
 
-test('the hook keeps the file name used for --json', () => {
-  const { decide } = require('../scripts/guard.cjs');
-  const [, , input] = decide('x__browser_evaluate', { function: 'agentic-human:audit', filename: 'a.json' });
+test('the gate keeps the file name used for --json', async () => {
+  const { gate } = require('./helpers.cjs').makeGate({ answers: ['allow'] });
+  const { input } = await gate.checkTool('browser_evaluate', { function: 'agentic-human:audit', filename: 'a.json' });
   assert.equal(input.filename, 'a.json');
 });

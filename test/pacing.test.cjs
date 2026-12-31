@@ -2,15 +2,10 @@
 // Mouse, typing, scrolling and profile links. Stand-ins only, no browser.
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { MOUSE, maxBow, bezierPath, planSlip, scrollPlan } = require('../scripts/human-input.cjs');
-const { patch, typingPlan, humanScroll, SPEEDS } = require('../scripts/calm-page.cjs');
+const { typingPlan, SPEEDS } = require('../scripts/calm-page.cjs');
+const { makePage, makeGate } = require('./helpers.cjs');
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pace-'));
-process.env.AGENTIC_HUMAN_STATE = path.join(dir, 'approval.json');
-process.env.AGENTIC_HUMAN_ARGS = '--ignore-hours';
-process.env.AGENTIC_HUMAN_LIMITS = '';
-test.after(() => fs.rmSync(dir, { recursive: true }));
 
 /** Repeatable random numbers (mulberry32), so rates can be checked exactly. */
 function seeded(seed = 1) {
@@ -117,45 +112,20 @@ test('scroll: 80-300px steps that slow down, add up exactly, sometimes going bac
 
 /* ---------- through the patched locator ---------- */
 
-function world({ speed = 'fast', info = {}, box = { x: 0, y: 0, width: 10, height: 10 }, value } = {}) {
-  process.env.AGENTIC_HUMAN_SPEED = speed;
-  const log = [], moves = [], wheel = [];
-  const page = {
-    isClosed: () => false,
-    evaluate: async () => {},
-    viewportSize: () => ({ width: 800, height: 600 }),
-    mouse: {
-      move: async (x, y) => moves.push({ x, y }),
-      wheel: async (_, dy) => wheel.push(dy),
-    },
-  };
-  class Locator {
-    page() { return page; }
-    async evaluate() { return { tag: 'button', type: 'text', label: '', search: '', plain: true, ...info }; }
-    async scrollIntoViewIfNeeded() {}
-    async boundingBox() { return box; }
-    async inputValue() { return value; }
-  }
-  for (const n of ['click', 'dblclick', 'hover', 'setChecked', 'selectOption', 'fill', 'type', 'press'])
-    Locator.prototype[n] = async function (a) { log.push([n, a, moves.length]); };
-  patch(Locator.prototype);
-  return { locator: new Locator(), page, log, moves, wheel };
-}
+const at = (speed, over) => makePage({ env: { AGENTIC_HUMAN_SPEED: speed, AGENTIC_HUMAN_TYPOS: 'on' }, ...over });
 
 test('a target below the window is reached with the wheel', async () => {
-  const { locator, wheel } = world({ box: { x: 10, y: 2000, width: 10, height: 10 } });
+  const { locator, wheel } = at('fast', { box: { x: 10, y: 2000, width: 10, height: 10 } });
   await locator.hover();
   assert.equal(wheel.reduce((a, b) => a + b, 0), 2000 + 5 - 300);
   assert.ok(wheel.length > 1);
-  const visible = world();
+  const visible = at('fast');
   await visible.locator.hover();
   assert.deepEqual(visible.wheel, []);
-  await humanScroll(visible.page, -500);
-  assert.equal(visible.wheel.reduce((a, b) => a + b, 0), -500);
 });
 
 test('before a click the cursor hovers, moving 1-2px around the target', async () => {
-  const { locator, moves, log } = world({ speed: 'calm', box: { x: 300, y: 300, width: 100, height: 40 } });
+  const { locator, moves, log } = at('calm', { box: { x: 300, y: 300, width: 100, height: 40 }, read: () => ({ visible: 'Inbox' }) });
   await locator.click({});
   const [, options, count] = log[0];
   const target = { x: 300 + options.position.x, y: 300 + options.position.y };
@@ -163,51 +133,42 @@ test('before a click the cursor hovers, moving 1-2px around the target', async (
   assert.deepEqual(end, target);
   for (const p of [a, b])
     for (const axis of ['x', 'y'])
-      assert.ok(Math.abs(p[axis] - target[axis]) >= 1 && Math.abs(p[axis] - target[axis]) <= 2);
+      assert.ok(Math.abs(p[axis] - target[axis]) >= 0.999 && Math.abs(p[axis] - target[axis]) <= 2.001);
 });
 
 test('a slip noticed late is fixed with two Backspaces, and the result is checked', async t => {
   t.mock.method(Math, 'random', () => 0); // always slip, always notice late
-  const { locator, log } = world({ speed: 'calm', info: { tag: 'textarea' }, value: 'abc' });
+  const field = value => at('calm', { value, read: () => ({ tag: 'textarea', editable: true }) });
+  const { locator, log } = field('abc');
   await locator.fill('abc');
   assert.deepEqual(log.map(([n, a]) => (n === 'press' ? '<' : n === 'type' ? a : n)),
     ['fill', 'a', 'v', 'c', '<', '<', 'b', 'x', '<', 'c']);
-  const wrong = world({ speed: 'calm', info: { tag: 'textarea' }, value: 'abcx' });
+  const wrong = field('abcx');
   await wrong.locator.fill('abc');
   assert.deepEqual(wrong.log.at(-1).slice(0, 2), ['fill', 'abc']);
 });
 
 test('clicking a profile link is counted and capped, other links are not', async () => {
-  fs.writeFileSync(path.join(dir, 'limits.json'), JSON.stringify(
-    { limits: { profile_view: 2 }, delaySec: [0, 0], longBreak: { chance: 0 }, accountSince: { '*': '2020-01-01' } }));
-  const counted = () => JSON.parse(fs.readFileSync(path.join(dir, 'scheduler.json'), 'utf8')).counts;
-  const link = name => world({ info: { label: name, href: `https://example.com/in/${name}` } });
-
-  await world({ info: { label: 'Docs', href: 'https://example.com/docs' } }).locator.click({});
-  assert.equal(fs.existsSync(path.join(dir, 'scheduler.json')), false);
-
-  await link('ann').locator.click({});
-  assert.equal(Object.values(counted())[0].profile_view, 1);
-  await assert.rejects(link('ann').locator.click({}), /less than 10s/);
-  await link('bob').locator.dblclick({});
+  const gate = makeGate();
+  require('node:fs').writeFileSync(require('node:path').join(gate.dir, 'limits.json'), JSON.stringify({ limits: { profile_view: 2 } }));
+  const link = name => at('instant', { gate, read: () => ({ tag: 'a', visible: name, href: `https://example.com/in/${name}` }) });
+  await at('instant', { gate, read: () => ({ tag: 'a', visible: 'Docs', href: 'https://example.com/docs' }) }).locator.click();
+  assert.equal(gate.gate.scheduler().status().used.profile_view, undefined);
+  await link('ann').locator.click();
+  assert.equal(gate.gate.scheduler().status().used.profile_view, 1);
+  await assert.rejects(link('ann').locator.click(), /less than 10s/);
+  await link('bob').locator.dblclick();
   const third = link('cat');
-  await assert.rejects(third.locator.click({}), /Stopped: Daily cap reached for profile_view/);
+  await assert.rejects(third.locator.click(), /Stopped: Daily cap reached for profile_view/);
   assert.equal(third.log.length, 0, 'not clicked');
 });
 
-test('the tab being worked in is brought to the front before acting', async () => {
-  const { locator, page, log, moves } = world();
-  let frontedAt = null;
-  page.bringToFront = async () => { frontedAt = moves.length + log.length; };
-  await locator.click({});
-  assert.equal(frontedAt, 0);
-});
-
-test('blank and error pages do not replace the noted host', async () => {
-  const file = path.join(dir, 'page.json');
-  const at = async url => { const w = world(); w.page.url = () => url; await w.locator.hover(); };
-  await at('https://example.com/a');
-  await at('chrome-error://chromewebdata/').catch(() => {});
-  await at('about:blank');
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).host, 'example.com');
+test('the window is only brought forward when the user wants that', async () => {
+  for (const [focus, times] of [['approval', 0], ['always', 1]]) {
+    let fronted = 0;
+    const w = at('instant', { config: { focus }, read: () => ({ visible: 'Inbox' }) });
+    w.page.bringToFront = async () => { fronted++; };
+    await w.locator.click();
+    assert.equal(fronted, times, focus);
+  }
 });

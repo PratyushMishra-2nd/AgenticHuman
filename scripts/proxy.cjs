@@ -46,7 +46,7 @@ const HUMAN_TOOLS = [
 /** How to start Playwright MCP on this machine: an installed copy, else npx. */
 function playwrightCommand() {
   try {
-    return [process.execPath, [require.resolve('@playwright/mcp/cli.js')]];
+    return [process.execPath, [path.join(path.dirname(require.resolve('@playwright/mcp/package.json')), 'cli.js')]];
   } catch {}
   const args = ['--prefer-offline', '-y', PLAYWRIGHT_MCP];
   // npx.cmd needs a shell, which would mangle paths with spaces. npx-cli.js does not.

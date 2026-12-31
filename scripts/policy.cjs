@@ -21,6 +21,7 @@ const DEFAULTS = {
   typos: false,
   focus: 'approval', // bring the window forward: approval | always | never
   schedule: { workingHours: false, gaps: false, warmup: false },
+  reactionMs: 0, // your time in the stop drill: risky clicks leave you at least this long to stop them
   clutch: [], // kinds that need the user to hold the clutch, for example ["payment"]
   overlays: { cursor: true, ink: true, ghosts: true, fog: true, flinch: true },
   reviewer: null, // { command: [..] , mode: "advise" | "decide" }

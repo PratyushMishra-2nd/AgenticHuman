@@ -83,7 +83,7 @@ function findHiddenOrders() {
     }
     return css.color === 'rgb(255, 255, 255)';
   };
-  const walk = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
+  const walk = document.createTreeWalker(document, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_COMMENT);
   for (let n, i = 0; (n = walk.nextNode()) && i < 20000 && found.length < 3; i++) {
     const t = n.nodeValue.replace(/\s+/g, ' ').trim();
     if (t.length < 12 || !orders.test(t) || /^(SCRIPT|STYLE)$/.test(n.parentElement?.tagName)) continue;
