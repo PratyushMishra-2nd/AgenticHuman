@@ -32,6 +32,7 @@ const DEFAULTS = {
   automationMode: false, // start the browser from src/stealth, and let a CAPTCHA provider try before the user is asked
   captchaProvider: 'none', // none | 2captcha | capsolver | anticaptcha
   captchaApiKey: '',
+  captchaDailyLimit: 10, // paid attempts a day, all sessions together. After that the user is asked
   proxy: null, // { server, username, password }, in automation mode
   headless: 'new', // new | true | false, in automation mode. Without a window you cannot take over
 };
@@ -58,6 +59,7 @@ function validate(raw, where = 'config') {
   }
   if ('automationMode' in raw && typeof raw.automationMode !== 'boolean') throw new Error(`${where}: "automationMode" must be true or false`);
   if ('captchaApiKey' in raw && typeof raw.captchaApiKey !== 'string') throw new Error(`${where}: "captchaApiKey" must be text`);
+  if ('captchaDailyLimit' in raw && !(Number.isInteger(raw.captchaDailyLimit) && raw.captchaDailyLimit >= 0)) throw new Error(`${where}: "captchaDailyLimit" must be a whole number, 0 or more`);
   // The value is left out of the message: it can hold a password.
   if (raw.proxy && (typeof raw.proxy.server !== 'string' || !raw.proxy.server || ['username', 'password'].some(k => raw.proxy[k] !== undefined && typeof raw.proxy[k] !== 'string')))
     throw new Error(`${where}: "proxy" needs a server, and username and password as text`);

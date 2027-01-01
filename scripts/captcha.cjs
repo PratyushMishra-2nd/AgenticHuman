@@ -8,6 +8,10 @@ const MODULE = '../src/stealth/src';
 const TOKEN_LIFE_MS = 110_000;
 const CALLBACK_LABEL = 'CAPTCHA callback';
 
+const { peerDependencies } = require('../package.json');
+const MISSING = 'its packages are not installed. They are optional. Install agentic-human with npm (a Claude Code plugin cannot load them), then run: ' +
+  `npm install -g ${Object.entries(peerDependencies).map(([name, version]) => `"${name}@${version}"`).join(' ')}`;
+
 const loadStealth = () => require(MODULE);
 
 /** Does solving this widget make the page run code of its own? Looks only, runs nothing. */
@@ -47,4 +51,4 @@ const defaultSolver = {
   hasCallback, callbackFacts, fireCallback,
 };
 
-module.exports = { defaultSolver, loadStealth, TOKEN_LIFE_MS, CALLBACK_LABEL };
+module.exports = { defaultSolver, loadStealth, MISSING, TOKEN_LIFE_MS, CALLBACK_LABEL };

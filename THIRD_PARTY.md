@@ -46,5 +46,5 @@ Used as a dependency, not copied. Apache License 2.0, Copyright (c) Microsoft Co
 
 `src/stealth/` is an unmodified copy of the standalone browser-stealth module, version 1.1.0, by the
 author of this project. It starts the browser and solves CAPTCHAs in automation mode. Its packages are
-dependencies, not copies: `playwright-extra`, `puppeteer-extra-plugin-stealth` and `axios`, all MIT, and
+optional and installed separately, not copies: `playwright-extra`, `puppeteer-extra-plugin-stealth` and `axios`, all MIT, and
 `playwright`, Apache License 2.0. Change the standalone module and copy it again. Do not edit it here.

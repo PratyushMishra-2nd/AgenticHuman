@@ -5,7 +5,7 @@
 const path = require('path');
 const { spawn } = require('child_process');
 const { riskOf, isVague, isSearch, clean, sameLabel, normalizeKey, isSubmitKey } = require('./risk.cjs');
-const { HumanBehaviorScheduler, fingerprint } = require('./scheduler.cjs');
+const { HumanBehaviorScheduler, fingerprint, takePlace } = require('./scheduler.cjs');
 const { isAllowedUrl, refusal } = require('./settings.cjs');
 const { auditSource, selfTestSource } = require('./audit.cjs');
 const { surprises, forDisplay, sameSite, hostOf, SECRET } = require('./requests.cjs');
@@ -96,6 +96,11 @@ class Gate {
     if (!this.solver || this.mode === 'rehearse' || !canSolve(automation(this.policy.rules, this.policy.env))) return null;
     const ready = await this.ready();
     if (!ready.ok) return ready;
+    // Counted before the attempt: the agent can ask for this as often as it likes, and it costs money.
+    if (!takePlace(path.join(this.dir, 'captcha-attempts.json'), this.policy.rules.captchaDailyLimit, this.now())) {
+      this.journal.write('captcha-fallback', { reason: 'daily-limit' });
+      return null;
+    }
     this.begin({});
     this.grant = null; // an earlier yes must not cover what happens now
     const result = (await this.solver().catch(() => null)) || { ok: false, reason: 'page-error' };

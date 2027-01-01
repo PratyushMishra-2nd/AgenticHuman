@@ -152,6 +152,33 @@ test('every failure goes to the user, with the reason in the log', async () => {
   assert.deepEqual(none.order, ['detect', 'ask takeover']);
 });
 
+test('paid attempts stop at the daily limit, across sessions, and start again the next day', async () => {
+  const dir = tempDir(), config = { ...ON, captchaDailyLimit: 2 };
+  let now = new Date(2026, 11, 28, 10);
+  const go = async () => {
+    const s = setup({ config });
+    Object.assign(s.gate, { dir, now: () => now }); // a new session with the same folder
+    await s.gate.takeover('CAPTCHA', { captcha: true });
+    return s;
+  };
+  for (const expected of [true, true, false]) assert.equal((await go()).order.includes('solve'), expected);
+  const last = await go();
+  assert.deepEqual(last.order, ['ask takeover']);
+  assert.equal(last.events().find(e => e.type === 'captcha-fallback').reason, 'daily-limit');
+  now = new Date(2026, 11, 29, 10);
+  assert.ok((await go()).order.includes('solve'));
+  for (const bad of [-1, 1.5, '5', null]) assert.throws(() => new Policy({ config: { captchaDailyLimit: bad } }), /captchaDailyLimit/);
+});
+
+test('without its optional packages automation mode says what to install, and the rest works', () => {
+  const dir = tempDir(), root = path.join(__dirname, '..');
+  for (const part of ['scripts', 'src', 'package.json']) fs.cpSync(path.join(root, part), path.join(dir, part), { recursive: true });
+  const env = { ...process.env, AGENTIC_HUMAN_HOME: path.join(dir, 'data'), AGENTIC_HUMAN_CONFIG: '' };
+  const run = (...args) => execFileSync(process.execPath, [path.join(dir, 'scripts/cli.cjs'), ...args], { env, encoding: 'utf8', stdio: 'pipe' });
+  assert.match(run('doctor', '--verbose'), /packages are not installed[^\n]*playwright-extra/);
+  assert.match(run('site', 'a.test'), /allowed/);
+});
+
 test('a token that got too old while the user decided is not used', async t => {
   const s = setup(), real = Date.now;
   t.after(() => { Date.now = real; });

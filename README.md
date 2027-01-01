@@ -7,7 +7,7 @@
 Your AI agent practises in a real browser, shows you exactly what it would send,<br>
 then does it in front of you once you say yes.
 
-![Version 0.3.0](https://img.shields.io/badge/version-0.3.0-blue)
+![Version 0.4.0](https://img.shields.io/badge/version-0.4.0-blue)
 ![Status: early](https://img.shields.io/badge/status-early-orange)
 ![Any MCP client](https://img.shields.io/badge/MCP-any%20client-8A63D2)
 ![Node 18 or newer](https://img.shields.io/badge/node-%3E%3D18-339933)
@@ -194,6 +194,12 @@ CAPTCHA before you are asked.
 > The service charges for each solve, and is sent the full address of the page. Many sites forbid automation or CAPTCHA
 > solving. Follow the terms of each site you use it on.
 
+Its packages are not part of the normal install. Add them first:
+
+```bash
+npm install -g "axios@^1.23.0" "playwright@~1.65.2" "playwright-extra@^4.3.6" "puppeteer-extra-plugin-stealth@^2.11.2"
+```
+
 ```bash
 agentic-human config set automationMode true
 agentic-human config set headless false
@@ -203,7 +209,7 @@ agentic-human doctor --verbose
 ```
 
 Then restart your client. This mode needs Node.js 20 or newer and Playwright's own Chromium. If `doctor` says Chromium
-is missing, run `npx playwright install chromium` in the agentic-human folder.
+is missing, run `npx playwright@1.65.2 install chromium`.
 
 **The approval gate gets stricter, not weaker**
 
@@ -231,6 +237,7 @@ a window, so keep `headless` at `"false"`.
 | `automationMode` | `false` | `true`, `false` | |
 | `captchaProvider` | `"none"` | `"2captcha"`, `"capsolver"`, `"anticaptcha"`, `"none"` | `CAPTCHA_PROVIDER` |
 | `captchaApiKey` | `""` | | `CAPTCHA_API_KEY` |
+| `captchaDailyLimit` | `10` | Paid attempts a day, all sessions together. After that you are asked. `0` means none | |
 | `proxy` | `null` | `{ "server", "username", "password" }` | `PROXY_SERVER`, `PROXY_USERNAME`, `PROXY_PASSWORD` |
 | `headless` | `"new"` | `"new"`, `"true"`, `"false"` | `HEADLESS` |
 
@@ -244,7 +251,8 @@ a window, so keep `headless` at `"false"`.
 - `--session`, `--headless` and other browser options after `mcp` have no effect. `--proxy-server` stops the start, so
   that your address is not shown by mistake.
 - With `--extension` or `--cdp-endpoint`, your own browser is used as it is. Only the CAPTCHA solver applies.
-- The Docker image does not include the Chromium this mode needs.
+- A Claude Code plugin cannot load the packages. Set up the npm install as the MCP server instead.
+- The Docker image does not include the packages or the Chromium this mode needs.
 
 </details>
 

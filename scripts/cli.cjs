@@ -13,7 +13,8 @@ const HELP = `agentic-human: see and approve what your browser agent really send
   init [client] [--write]               Show, or write, the settings for a client:
                                         ${'claude, cursor, vscode, codex, gemini, windsurf, claude-desktop'}
   doctor [--verbose]                    Check this computer, and with --verbose automation mode
-  config set <key> <value>              automationMode, captchaProvider, captchaApiKey or headless
+  config set <key> <value>              automationMode, captchaProvider, captchaApiKey,
+                                        captchaDailyLimit or headless
   site <host> [--read | --deny]         Allow a site, allow reading only, or block it
   log [show | html | clip | verify | head] [file]
                                         The newest run, unless you name a file
@@ -109,20 +110,21 @@ function automationReport(ok) {
     require('./captcha.cjs').loadStealth();
     ok(true, 'Stealth launcher: loaded');
     const chromium = require('playwright').chromium.executablePath();
-    ok(fs.existsSync(chromium), `Chromium for it${fs.existsSync(chromium) ? '' : ': run "npx playwright install chromium" in the agentic-human folder'}`);
-  } catch (e) { ok(false, `Stealth launcher: not loaded (${e.message.split('\n')[0]})`); }
+    ok(fs.existsSync(chromium), `Chromium for it${fs.existsSync(chromium) ? '' : ': run "npx playwright@1.65.2 install chromium"'}`);
+  } catch (e) { ok(false, `Stealth launcher: ${e.code === 'MODULE_NOT_FOUND' ? require('./captcha.cjs').MISSING : `not loaded (${e.message.split('\n')[0]})`}`); }
   say(`CAPTCHA provider: ${set(a.provider !== 'none')}`);
   say(`CAPTCHA API key: ${set(a.apiKey)}`);
+  say(`CAPTCHA attempts a day: ${new Policy().rules.captchaDailyLimit}`);
   say(`Proxy: ${set(a.proxy)}`);
   say(`headless: ${a.headless === 'false' ? 'false' : `${a.headless}. There is no window, so you cannot take over. "agentic-human config set headless false" shows one`}`);
 }
 
-const SETTABLE = ['automationMode', 'captchaProvider', 'captchaApiKey', 'headless'];
+const SETTABLE = ['automationMode', 'captchaProvider', 'captchaApiKey', 'captchaDailyLimit', 'headless'];
 function config([what, key, value]) {
   if (what !== 'set' || !SETTABLE.includes(key) || value === undefined) throw new Error(`Use: config set <${SETTABLE.join(' | ')}> <value>`);
   if (key === 'automationMode' && !['true', 'false'].includes(value)) throw new Error('automationMode must be true or false');
   const { Policy } = require('./policy.cjs');
-  new Policy().set(key, key === 'automationMode' ? value === 'true' : value);
+  new Policy().set(key, key === 'automationMode' ? value === 'true' : key === 'captchaDailyLimit' ? Number(value || NaN) : value);
   say(`${key}: ${key === 'captchaApiKey' ? (value ? 'set (hidden)' : 'not set') : value}`);
   if (key === 'automationMode' || key === 'headless') say('Restart your client, so that the browser starts this way.');
 }
