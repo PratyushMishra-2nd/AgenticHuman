@@ -63,6 +63,12 @@ async function main(args) {
     assert.equal(received.length, 1);
     assert.ok(received[0].includes(TOKEN));
   });
+  await check('closing ends the browser, and the next step opens a new one', async () => {
+    assert.ok(!(await call('browser_close')).isError);
+    const r = await call('browser_navigate', { url });
+    assert.ok(!r.isError, r.text);
+    assert.match((await call('browser_snapshot')).text, /webdriver (?:false|undefined)/);
+  });
   await check('the log holds both attempts, and no key or token', async () => {
     const log = fs.readFileSync(proxy.gate.journal.file, 'utf8');
     assert.equal(log.split('"type":"captcha"').length - 1, 2);

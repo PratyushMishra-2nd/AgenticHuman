@@ -99,7 +99,7 @@ class Proxy {
 
   async start() {
     const gate = this.gate;
-    this.link = await listen(Object.fromEntries(['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread', 'captchaAttempt']
+    this.link = await listen(Object.fromEntries(['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread', 'captchaPlace', 'captchaAttempt']
       .map(name => [name, args => gate[name](...(args || []))])));
     await this.window.start();
     // Only when asked to listen elsewhere: the user has to open this address by hand there.

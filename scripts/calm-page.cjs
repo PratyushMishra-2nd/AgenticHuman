@@ -9,7 +9,7 @@ const path = require('path');
 const { riskOf, clean, normalizeKey, isSubmitKey } = require('./risk.cjs');
 const { isAllowedUrl, refusal } = require('./settings.cjs');
 const { Policy, automation, canSolve } = require('./policy.cjs');
-const { defaultSolver, TOKEN_LIFE_MS, CALLBACK_LABEL } = require('./captcha.cjs');
+const { defaultSolver, limitedView, TOKEN_LIFE_MS, CALLBACK_LABEL } = require('./captcha.cjs');
 const { isWrite, parseBody, sameSite, siteKey, hostOf } = require('./requests.cjs');
 const { connect } = require('./link.cjs');
 const { readFacts, findHiddenOrders, clickArea, draw, installKeys } = require('./in-page.cjs');
@@ -30,7 +30,7 @@ const PATCHED = Symbol.for('agentic-human.patched');
 
 const sleep = ms => (ms > 0 ? new Promise(r => setTimeout(r, ms)) : undefined);
 const stopped = reason => new Error(`Stopped: ${reason}`);
-const REMOTE = ['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread', 'captchaAttempt'];
+const REMOTE = ['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread', 'captchaPlace', 'captchaAttempt'];
 
 class Layer {
   constructor({ gate, policy = new Policy(), env = process.env, solver = defaultSolver }) {
@@ -372,18 +372,24 @@ class Layer {
       this.requireAllowed(page);
       await this.free(page);
     } catch (e) { return refused(e); }
+    if (this.policy.site(hostOf(page.url())).access === 'read') return { ok: false, reason: 'read-only-site' };
+    const seen = limitedView(page, url => isAllowedUrl(url, this.policy.hosts));
     if (watch) watch.solving = true; // filling in the token can wake the page's own scripts, so hold what they send
     try {
-      const found = await this.solver.detectCaptcha(page);
+      const found = await this.solver.detectCaptcha(seen);
       if (!found.type) return { ok: false, reason: 'not-found' };
+      if (found.unsupported) return { ok: false, reason: 'unsupported-variant' };
+      // Counted here, just before it costs money: the agent can ask for this as often as it likes.
+      if (!(await this.gate.captchaPlace())) return { ok: false, reason: 'daily-limit' };
       const where = page.url();
-      const solved = await this.attempt(page, found, settings);
+      const solved = await this.attempt(seen, found, settings);
       if (!solved.ok) return solved;
+      try { await this.free(page); } catch (e) { return refused(e); } // paused or stopped meanwhile
       const pending = { type: solved.type, token: solved.token, callbackName: found.callbackName, siteKey: found.siteKey, at: Date.now() };
-      if (!(await this.solver.hasCallback(page))) return { ok: true, callback: false };
+      if (!(await this.solver.hasCallback(seen))) return { ok: true, callback: false };
 
       const look = async () => {
-        const facts = await this.solver.callbackFacts(page);
+        const facts = await this.solver.callbackFacts(seen);
         return { ...facts, action: 'captcha', visible: facts.tag === 'button' && facts.visible || CALLBACK_LABEL, name: '', submits: false, twins: [] };
       };
       const facts = await look();
@@ -399,7 +405,7 @@ class Layer {
       if (!same.ok) return { ok: false, reason: 'page-changed' };
       let fired = false;
       try {
-        await this.watched(page, verdict, async () => { fired = await this.solver.fireCallback(page, pending); });
+        await this.watched(page, verdict, async () => { fired = await this.solver.fireCallback(seen, pending); });
       } catch (e) { return refused(e); }
       return fired ? { ok: true, callback: true } : { ok: false, reason: 'page-changed' };
     } catch {

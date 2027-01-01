@@ -14,6 +14,27 @@ const MISSING = 'its packages are not installed. They are optional. Install agen
 
 const loadStealth = () => require(MODULE);
 
+/**
+ * What the solver may see of a page. Frames of sites that are not allowed are left out: an
+ * advertisement could hold a CAPTCHA of its own, to be solved at the user's cost. Addresses lose
+ * everything after the path, because the provider is sent them and a query can hold private data.
+ */
+function limitedView(page, allowed) {
+  const frames = new Map();
+  const view = frame => {
+    if (!frames.has(frame)) frames.set(frame, {
+      url: () => frame.url().split(/[?#]/)[0], isDetached: () => frame.isDetached(),
+      evaluate: (...args) => frame.evaluate(...args), locator: (...args) => frame.locator(...args),
+    });
+    return frames.get(frame);
+  };
+  return {
+    url: () => page.url().split(/[?#]/)[0],
+    mainFrame: () => view(page.mainFrame()),
+    frames: () => page.frames().filter(f => f === page.mainFrame() || allowed(f.url())).map(view),
+  };
+}
+
 /** Does solving this widget make the page run code of its own? Looks only, runs nothing. */
 async function hasCallback(page) {
   const { findCaptcha } = require(`${MODULE}/captcha-detector`);
@@ -51,4 +72,4 @@ const defaultSolver = {
   hasCallback, callbackFacts, fireCallback,
 };
 
-module.exports = { defaultSolver, loadStealth, MISSING, TOKEN_LIFE_MS, CALLBACK_LABEL };
+module.exports = { defaultSolver, limitedView, loadStealth, MISSING, TOKEN_LIFE_MS, CALLBACK_LABEL };
