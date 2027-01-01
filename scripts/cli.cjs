@@ -81,7 +81,7 @@ function doctor({ verbose } = {}) {
   const { Policy, configFile } = require('./policy.cjs');
   const { playwrightCommand } = require('./proxy.cjs');
   const ok = (good, text) => say(`${good ? 'ok ' : 'NO '} ${text}`);
-  ok(Number(process.versions.node.split('.')[0]) >= 18, `Node.js ${process.versions.node} (18 or newer)`);
+  ok(Number(process.versions.node.split('.')[0]) >= 20, `Node.js ${process.versions.node} (20 or newer)`);
   const chrome = process.platform === 'win32' ? [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA].filter(Boolean).map(p => path.join(p, 'Google', 'Chrome', 'Application', 'chrome.exe'))
     : process.platform === 'darwin' ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'] : ['/usr/bin/google-chrome', '/opt/google/chrome/chrome'];
   ok(chrome.some(p => fs.existsSync(p)), 'Google Chrome');

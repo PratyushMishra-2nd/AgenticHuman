@@ -10,7 +10,7 @@ then does it in front of you once you say yes.
 ![Version 0.4.0](https://img.shields.io/badge/version-0.4.0-blue)
 ![Status: early](https://img.shields.io/badge/status-early-orange)
 ![Any MCP client](https://img.shields.io/badge/MCP-any%20client-8A63D2)
-![Node 18 or newer](https://img.shields.io/badge/node-%3E%3D18-339933)
+![Node 20 or newer](https://img.shields.io/badge/node-%3E%3D20-339933)
 [![MIT licence](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [Quick start](#quick-start) · [What you approve](#what-you-approve) · [Your sites](#your-sites) · [Automation mode](#automation-mode) · [Library](#use-it-in-your-own-code) · [Limits](#limits)
@@ -35,7 +35,7 @@ then does it in front of you once you say yes.
 
 ## Quick start
 
-**You need** Node.js 18 or newer and Google Chrome.
+**You need** Node.js 20 or newer and Google Chrome.
 
 ```bash
 npm install -g github:PratyushMishra-2nd/AgenticHuman
@@ -208,7 +208,7 @@ agentic-human config set captchaApiKey <key>
 agentic-human doctor --verbose
 ```
 
-Then restart your client. This mode needs Node.js 20 or newer and Playwright's own Chromium. If `doctor` says Chromium
+Then restart your client. This mode needs Playwright's own Chromium. If `doctor` says Chromium
 is missing, run `npx playwright@1.65.2 install chromium`.
 
 **The approval gate gets stricter, not weaker**
