@@ -13,6 +13,17 @@ the project's own description, not tested.
 | Version 0.2: a hook that fails or times out lets the call through unless `onFailure` is `block` | Same | `onFailure: "block"` |
 | `${CLAUDE_SKILL_DIR}` is documented for skill text and `allowed-tools`, not hook commands. Plugins have `${CLAUDE_PLUGIN_ROOT}` | [Skills docs](https://code.claude.com/docs/en/skills) | Ship as a plugin |
 
+## What changed in 0.4
+
+Automation mode was added: a stealth browser and paid CAPTCHA solving. Earlier notes below say that the project
+avoids getting past bot detection. **That now holds only for the default mode.** Automation mode is off until the
+user turns it on, and its packages are installed separately.
+
+| Decision | Reason |
+|---|---|
+| Nothing given earlier covers a risky action in this mode | Nobody may be watching the browser |
+| A daily limit on paid attempts, 10 unless changed | The agent can ask for an attempt as often as it likes |
+
 ## What changed in 0.3
 
 Checked on 2026-12-30 and 31.
@@ -30,7 +41,7 @@ Checked on 2026-12-30 and 31.
 | Project | What it offers | Why not used as is |
 |---|---|---|
 | [humanpace](https://github.com/PRIMITIFA/humanpace) (page only) | Human-paced typing and mouse | Python; Playwright MCP is Node. New project, 0 stars |
-| [human-input](https://github.com/heydryft/human-input) (page only) | Same, for Node | States passing bot detection as a goal, which this project avoids |
+| [human-input](https://github.com/heydryft/human-input) (page only) | Same, for Node | States passing bot detection as a goal, which the default mode avoids |
 | [AI-Browser-Assistant](https://github.com/Bhargava22-cpu/AI-Browser-Assistant) (search summary only) | Mail draft waits for Send or Discard | A full app, not an add-on for Claude Code |
 | [turbo-browser-mcp](https://github.com/Tthanh2k6/turbo-browser-mcp) (source read) | Write guard at the network, double-send check | Ideas used, see THIRD_PARTY.md |
 | [browser-use-permission-layer](https://github.com/49Agents/browser-use-permission-layer) (source read) | Proxy that asks before a tool runs | Pattern used. It approves tools, not what a form contains |

@@ -25,8 +25,14 @@ const sameSite = (a, b) => siteKey(hostOf(a)) === siteKey(hostOf(b));
 const isWrite = ({ method, type, navigation }) =>
   WRITES.has(String(method || 'GET').toUpperCase()) && (navigation || GUARDED.has(type));
 
-// A long unbroken run of letters and digits is a token, whatever the field is called.
-const mask = (name, value) => (SECRET.test(name) || /^[\w.~+/=-]{200,}$/.test(String(value).trim()) || /^\d(?:[ -]?\d){12,18}$/.test(String(value).trim()) ? '•••' : value);
+// A long unbroken run of letters and digits may be a token, but also data a page packed up.
+// So it is hidden, and the user is told that something long is there.
+const LONG = '••• (200 or more characters in one piece, hidden)';
+const mask = (name, value) => {
+  const text = String(value).trim();
+  if (SECRET.test(name) || /^\d(?:[ -]?\d){12,18}$/.test(text)) return '•••';
+  return /^[\w.~+/=-]{200,}$/.test(text) ? LONG : value;
+};
 
 function flatten(value, name, out) {
   if (out.length >= MAX_FIELDS) return;

@@ -245,4 +245,14 @@ if (require.main === module) {
   process.stdout.write(`${JSON.stringify(HumanBehaviorScheduler.forDataDir(dir, { ignoreHours }).status(), null, 2)}\n`);
 }
 
-module.exports = { HumanBehaviorScheduler, DEFAULTS, loadConfig, fingerprint };
+/** Takes one of today's places in a counter kept in a file, or returns false if all are used. */
+function takePlace(file, limit, now = new Date()) {
+  return withLock(`${file}.lock`, () => {
+    const day = dayKey(now), state = readJson(file, {}), used = state.day === day ? state.used : 0;
+    if (!(used < limit)) return false; // also when the count is unreadable
+    fs.writeFileSync(file, JSON.stringify({ day, used: used + 1 }));
+    return true;
+  });
+}
+
+module.exports = { takePlace, HumanBehaviorScheduler, DEFAULTS, loadConfig, fingerprint };

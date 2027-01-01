@@ -4,7 +4,7 @@
 // loads the same page layer, so the gate is in front of every action here too.
 const { createRequire } = require('module');
 const { Policy, automation } = require('./policy.cjs');
-const { loadStealth } = require('./captcha.cjs');
+const { loadStealth, MISSING } = require('./captcha.cjs');
 
 /** { browser, context, page } from the stealth launcher, with the user's settings. */
 function launchBrowser({ policy = new Policy(), launch = loadStealth().launchStealthBrowser } = {}) {
@@ -41,7 +41,7 @@ async function main(argv) {
 }
 
 if (require.main === module) main(process.argv).catch(e => {
-  process.stderr.write(`AgenticHuman: automation mode could not start: ${e.message.split('\n')[0]}\n`);
+  process.stderr.write(`AgenticHuman: automation mode could not start: ${e.code === 'MODULE_NOT_FOUND' ? MISSING : e.message.split('\n')[0]}\n`);
   process.exit(1);
 });
 module.exports = { launchBrowser };

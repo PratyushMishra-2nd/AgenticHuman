@@ -1,6 +1,6 @@
 {
   "name": "agentic-human",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "See and approve what your browser agent really sends. Works with any MCP client and with your own Playwright code.",
   "license": "MIT",
   "repository": {
@@ -23,19 +23,39 @@
     "THIRD_PARTY.md"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "scripts": {
     "test": "node --test test/*.test.cjs"
   },
   "dependencies": {
-    "@playwright/mcp": "0.0.83",
+    "@playwright/mcp": "0.0.83"
+  },
+  "devDependencies": {
+    "axios": "^1.23.0",
+    "playwright": "~1.65.2",
+    "playwright-extra": "^4.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2",
+    "jsdom": "^26.1.0"
+  },
+  "peerDependencies": {
     "axios": "^1.23.0",
     "playwright": "~1.65.2",
     "playwright-extra": "^4.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2"
   },
-  "devDependencies": {
-    "jsdom": "^26.1.0"
+  "peerDependenciesMeta": {
+    "axios": {
+      "optional": true
+    },
+    "playwright": {
+      "optional": true
+    },
+    "playwright-extra": {
+      "optional": true
+    },
+    "puppeteer-extra-plugin-stealth": {
+      "optional": true
+    }
   }
 }
