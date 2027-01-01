@@ -191,7 +191,7 @@ views, 15 invitations, 20 messages and 50 other risky actions.
 CAPTCHA before you are asked.
 
 > [!WARNING]
-> The service charges for each solve, and is sent the full address of the page. Many sites forbid automation or CAPTCHA
+> The service charges for each solve, and is sent the address of the page, without anything after a `?` or `#`. Many sites forbid automation or CAPTCHA
 > solving. Follow the terms of each site you use it on.
 
 Its packages are not part of the normal install. Add them first:
@@ -243,6 +243,7 @@ a window, so keep `headless` at `"false"`.
 
 - A variable counts only where the file has the default. Set it in your client's settings: no `.env` file is read.
   [.env.example](.env.example) lists them all.
+- A CAPTCHA inside a frame from a site you did not allow is left to you, and so is one on a `--read` site.
 - A key given to `config set` can stay in your shell history. The variable avoids that.
 - The agent asks for a solve by calling `human_takeover` with `captcha: true`. Nothing is solved in a rehearsal.
 - A token older than 110 seconds when you approve is not used. You get the browser instead.

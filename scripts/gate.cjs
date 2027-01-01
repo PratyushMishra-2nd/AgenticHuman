@@ -96,11 +96,6 @@ class Gate {
     if (!this.solver || this.mode === 'rehearse' || !canSolve(automation(this.policy.rules, this.policy.env))) return null;
     const ready = await this.ready();
     if (!ready.ok) return ready;
-    // Counted before the attempt: the agent can ask for this as often as it likes, and it costs money.
-    if (!takePlace(path.join(this.dir, 'captcha-attempts.json'), this.policy.rules.captchaDailyLimit, this.now())) {
-      this.journal.write('captcha-fallback', { reason: 'daily-limit' });
-      return null;
-    }
     this.begin({});
     this.grant = null; // an earlier yes must not cover what happens now
     const result = (await this.solver().catch(() => null)) || { ok: false, reason: 'page-error' };
@@ -112,6 +107,8 @@ class Gate {
     this.journal.write('captcha-fallback', { reason: result.reason });
     return null;
   }
+  /** One of today's paid attempts, or false when they are used up. */
+  captchaPlace() { return takePlace(path.join(this.dir, 'captcha-attempts.json'), this.policy.rules.captchaDailyLimit, this.now()); }
   /** One line per attempt. The page layer passes no key and no token. */
   captchaAttempt({ timestamp, type, provider, result, reason }) {
     this.journal.write('captcha', { attempt: { timestamp, type, provider, result, ...(reason && { reason }) } });
@@ -489,7 +486,8 @@ class Gate {
     if (!reviewer) return null;
     return new Promise(resolve => {
       const [command, ...args] = reviewer.command;
-      const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'ignore'], timeout: (reviewer.timeoutSec || 30) * 1000 });
+      const { CAPTCHA_API_KEY, PROXY_PASSWORD, ...env } = process.env; // not its business
+      const child = spawn(command, args, { env, stdio: ['pipe', 'pipe', 'ignore'], timeout: (reviewer.timeoutSec || 30) * 1000 });
       let out = '';
       const ask = reason => resolve({ decision: 'ask', reason });
       child.on('error', () => ask('the reviewer could not start'));

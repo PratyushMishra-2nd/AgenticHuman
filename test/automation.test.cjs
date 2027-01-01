@@ -9,7 +9,7 @@ const readline = require('node:readline');
 const { JSDOM } = require('jsdom');
 const { Proxy, playwrightCommand, stealthCommand } = require('../scripts/proxy.cjs');
 const { Policy, automation } = require('../scripts/policy.cjs');
-const { launchBrowser } = require('../scripts/stealth-server.cjs');
+const { launchBrowser, closeForReal } = require('../scripts/stealth-server.cjs');
 const { defaultSolver, TOKEN_LIFE_MS } = require('../scripts/captcha.cjs');
 const { injectToken } = require('../src/stealth/src/token-injector');
 const { mask } = require('../scripts/requests.cjs');
@@ -135,7 +135,7 @@ test('without a callback nothing is asked, because nothing is sent yet', async (
 });
 
 test('every failure goes to the user, with the reason in the log', async () => {
-  for (const reason of ['page-changed', 'unsupported-variant', 'timeout', 'ERROR_ZERO_BALANCE']) {
+  for (const reason of ['page-changed', 'no-sitekey', 'timeout', 'ERROR_ZERO_BALANCE']) {
     const s = setup({ result: { ok: false, reason } });
     assert.equal((await s.gate.takeover('CAPTCHA', { captcha: true })).ok, true);
     assert.deepEqual(s.order, ['detect', 'solve', 'ask takeover']);
@@ -163,7 +163,7 @@ test('paid attempts stop at the daily limit, across sessions, and start again th
   };
   for (const expected of [true, true, false]) assert.equal((await go()).order.includes('solve'), expected);
   const last = await go();
-  assert.deepEqual(last.order, ['ask takeover']);
+  assert.deepEqual(last.order, ['detect', 'ask takeover']);
   assert.equal(last.events().find(e => e.type === 'captcha-fallback').reason, 'daily-limit');
   now = new Date(2026, 11, 29, 10);
   assert.ok((await go()).order.includes('solve'));
@@ -230,6 +230,53 @@ test('what the page sends while a CAPTCHA is being solved is held for the user',
   await s.gate.takeover('CAPTCHA', { captcha: true });
   assert.equal(fulfilled, 204);
   assert.equal(s.cards[0].type, 'request');
+});
+
+test('a CAPTCHA that cannot be solved, or is on a read-only site, costs nothing', async () => {
+  const v3 = setup({ detected: { type: 'recaptcha', siteKey: 'k', unsupported: 'recaptcha-v3' } });
+  const read = setup({ config: { ...ON, sites: { 'example.com': { access: 'read' } } } });
+  for (const [s, reason] of [[v3, 'unsupported-variant'], [read, 'read-only-site']]) {
+    await s.gate.takeover('CAPTCHA', { captcha: true });
+    assert.ok(!s.order.includes('solve') && s.order.includes('ask takeover'));
+    assert.equal(s.events().find(e => e.type === 'captcha-fallback').reason, reason);
+    assert.ok(!fs.existsSync(path.join(s.dir, 'captcha-attempts.json')));
+  }
+});
+
+test('the solver does not see frames of other sites, or what follows the path of an address', async () => {
+  const frame = (url, html) => {
+    const { window } = new JSDOM(html, { url, runScripts: 'dangerously' });
+    return { url: () => url, isDetached: () => false, evaluate: async (fn, arg) => window.eval(`(${fn})`)(arg) };
+  };
+  const widget = '<div class="g-recaptcha" data-sitekey="k"></div>';
+  const main = frame('https://example.com/a?session=private#x', '<h1>Shop</h1>');
+  const ad = frame('https://ads.test/x', widget), own = frame('https://example.com/form?id=private', widget);
+  const look = async frames => {
+    const s = setup({ solver: { detectCaptcha: defaultSolver.detectCaptcha } });
+    Object.assign(s.page, { url: main.url, mainFrame: () => main, frames: () => frames });
+    await s.gate.takeover('CAPTCHA', { captcha: true });
+    return s;
+  };
+  assert.deepEqual((await look([main, ad])).order, ['ask takeover']);
+  const s = await look([main, ad, own]);
+  assert.ok(s.order.includes('solve'));
+  const sent = await defaultSolver.detectCaptcha(s.options.page);
+  assert.deepEqual([sent.pageUrl, sent.frameUrl], ['https://example.com/a', 'https://example.com/form']);
+});
+
+test('stopping while a CAPTCHA is being solved ends it there', async () => {
+  const s = setup({ callback: false, solver: { solveCaptcha: async () => { s.gate.stop(); return { ok: true, type: 'turnstile', token: TOKEN }; } } });
+  assert.match((await s.gate.takeover('CAPTCHA', { captcha: true })).reason, /stopped the agent/);
+});
+
+test('browser_close ends the browser before it is reported closed', async () => {
+  const order = [], transport = { onmessage: m => order.push(`got ${m.id}`), send: async m => { order.push(`answer ${m.id}`); } };
+  closeForReal(transport, async () => { order.push('closed'); });
+  transport.onmessage({ id: 1, method: 'tools/call', params: { name: 'browser_snapshot' } });
+  transport.onmessage({ id: 2, method: 'tools/call', params: { name: 'browser_close' } });
+  await transport.send({ id: 1, result: {} });
+  await transport.send({ id: 2, result: {} });
+  assert.deepEqual(order, ['got 1', 'got 2', 'answer 1', 'closed', 'answer 2']);
 });
 
 /* ---------- the approval gate stays ---------- */

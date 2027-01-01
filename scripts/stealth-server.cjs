@@ -12,6 +12,19 @@ function launchBrowser({ policy = new Policy(), launch = loadStealth().launchSte
   return launch({ stealth: true, headless, proxy });
 }
 
+/** Playwright MCP leaves a browser it did not start running after browser_close. This ends it before the answer goes out. */
+function closeForReal(transport, close) {
+  const receive = transport.onmessage, send = transport.send.bind(transport), closing = new Set();
+  transport.onmessage = (message, ...rest) => {
+    if (message.method === 'tools/call' && message.params?.name === 'browser_close') closing.add(message.id);
+    return receive(message, ...rest);
+  };
+  transport.send = async (message, ...rest) => {
+    if (!message.method && closing.delete(message.id)) await close();
+    return send(message, ...rest);
+  };
+}
+
 async function main(argv) {
   const fromMcp = createRequire(require.resolve('@playwright/mcp/package.json'));
   const { tools } = fromMcp('playwright-core/lib/coreBundle');
@@ -29,13 +42,20 @@ async function main(argv) {
       browser = launched.browser;
       return launched.context;
     });
+    const close = async () => {
+      const old = browser;
+      browser = null;
+      await old?.close().catch(() => {});
+    };
     const end = async () => {
-      await browser?.close().catch(() => {});
+      await close();
       process.exit(0);
     };
     process.stdin.on('end', end);
     process.on('SIGTERM', end);
-    await server.connect(new StdioServerTransport());
+    const transport = new StdioServerTransport();
+    await server.connect(transport);
+    closeForReal(transport, close);
   });
   await program.parseAsync(argv);
 }
@@ -44,4 +64,4 @@ if (require.main === module) main(process.argv).catch(e => {
   process.stderr.write(`AgenticHuman: automation mode could not start: ${e.code === 'MODULE_NOT_FOUND' ? MISSING : e.message.split('\n')[0]}\n`);
   process.exit(1);
 });
-module.exports = { launchBrowser };
+module.exports = { launchBrowser, closeForReal };
