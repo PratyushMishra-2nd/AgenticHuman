@@ -183,7 +183,7 @@ test('neither the key nor a token reaches the log or the card', async () => {
     const all = JSON.stringify([s.events(), s.cards]);
     assert.ok(!all.includes(KEY) && !all.includes(TOKEN));
   }
-  assert.equal(mask('grc', TOKEN), '•••');
+  assert.match(mask('grc', TOKEN), /^••• \(200 or more/); // hidden, but the card says that it is there
   assert.equal(mask('message', 'word '.repeat(100)), 'word '.repeat(100));
 });
 
