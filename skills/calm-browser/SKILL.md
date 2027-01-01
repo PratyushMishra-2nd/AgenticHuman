@@ -16,7 +16,8 @@ say so and stop.
 2. Say in one line: the goal, the site, and where you will stop.
 3. Tell the user once: **F9 in the browser window pauses and resumes.**
 4. For a login, a code or a CAPTCHA, call `human_takeover`. Never ask for passwords or codes, and never try to
-   solve or avoid a CAPTCHA.
+   solve or avoid a CAPTCHA yourself. When a CAPTCHA is the only thing in the way, add `captcha: true`: if the user
+   turned on automation mode, their provider tries first, and the user is asked if that fails.
 5. Check which account is signed in before acting.
 6. List the values the user gave you with `human_from_user`, word for word. Only those: the user sees the rest marked.
 

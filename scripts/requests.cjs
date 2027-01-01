@@ -6,7 +6,7 @@ const { clean } = require('./risk.cjs');
 
 const WRITES = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const GUARDED = new Set(['document', 'xhr', 'fetch', 'ping']);
-const SECRET = /pass(?:word|wd)?|secret|token|csrf|xsrf|nonce|auth|session|api[-_]?key|card|cvv|cvc|iban|otp|one[-_]?time|pin$/i;
+const SECRET = /pass(?:word|wd)?|secret|token|csrf|xsrf|nonce|auth|session|api[-_]?key|card|cvv|cvc|iban|otp|captcha|turnstile-response|one[-_]?time|pin$/i;
 const MAX_FIELDS = 60, MAX_VALUE = 400;
 
 const TWO_PART = /^(?:co|com|org|net|gov|ac|edu|gob|or|ne)\.[a-z]{2}$/;
@@ -25,7 +25,8 @@ const sameSite = (a, b) => siteKey(hostOf(a)) === siteKey(hostOf(b));
 const isWrite = ({ method, type, navigation }) =>
   WRITES.has(String(method || 'GET').toUpperCase()) && (navigation || GUARDED.has(type));
 
-const mask = (name, value) => (SECRET.test(name) || /^\d(?:[ -]?\d){12,18}$/.test(String(value).trim()) ? '•••' : value);
+// A long unbroken run of letters and digits is a token, whatever the field is called.
+const mask = (name, value) => (SECRET.test(name) || /^[\w.~+/=-]{200,}$/.test(String(value).trim()) || /^\d(?:[ -]?\d){12,18}$/.test(String(value).trim()) ? '•••' : value);
 
 function flatten(value, name, out) {
   if (out.length >= MAX_FIELDS) return;

@@ -13,6 +13,7 @@
   "main": "scripts/index.cjs",
   "files": [
     "scripts",
+    "src",
     "commands",
     "skills",
     "practice",
@@ -28,7 +29,11 @@
     "test": "node --test test/*.test.cjs"
   },
   "dependencies": {
-    "@playwright/mcp": "0.0.83"
+    "@playwright/mcp": "0.0.83",
+    "axios": "^1.23.0",
+    "playwright": "~1.65.2",
+    "playwright-extra": "^4.3.6",
+    "puppeteer-extra-plugin-stealth": "^2.11.2"
   },
   "devDependencies": {
     "jsdom": "^26.1.0"

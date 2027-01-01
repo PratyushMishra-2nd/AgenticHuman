@@ -8,7 +8,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const readline = require('readline');
 const { Gate, TOOL_KIND } = require('./gate.cjs');
-const { Policy } = require('./policy.cjs');
+const { Policy, automation } = require('./policy.cjs');
 const { ApprovalWindow, cardText } = require('./approver.cjs');
 const { listen } = require('./link.cjs');
 const { Recorder, runRecipe, listRecipes } = require('./recipe.cjs');
@@ -35,7 +35,8 @@ const HUMAN_TOOLS = [
   tool('human_review_plan', 'Show the user the rehearsed steps. If they agree, do the same steps again for real, in the same order and with the same values.'),
   tool('human_expect', 'Say what should be true after the next approved action. If it is not, you are stopped and told.', {
     text: string('Text that should appear'), gone: string('Text that should disappear'), url: string('Part of the address you expect') }),
-  tool('human_takeover', 'Give the browser to the user for a step only they can do, such as a login, a code or a CAPTCHA. Waits until they give it back.', { message: string('What the user should do, in one line') }, ['message']),
+  tool('human_takeover', 'Give the browser to the user for a step only they can do, such as a login, a code or a CAPTCHA. Waits until they give it back.', { message: string('What the user should do, in one line'),
+    captcha: { type: 'boolean', description: 'true only when a CAPTCHA is the one thing in the way. If the user turned on automation mode, a provider tries first' } }, ['message']),
   tool('human_from_user', 'List values you will type that the user gave you, word for word. Anything else is marked on the approval card.', { values: strings('The exact values') }, ['values']),
   tool('human_record', 'Start or finish recording the steps that work, to repeat them later without a model.', { action: { type: 'string', enum: ['start', 'save', 'cancel'] }, name: string('Name of the recipe') }, ['action']),
   tool('human_replay', 'Run a saved recipe. Approvals still apply. Without a name, lists the recipes.', { name: string('Name of the recipe'), values: { type: 'object', description: 'New values for its variables', additionalProperties: { type: 'string' } } }),
@@ -53,6 +54,9 @@ function playwrightCommand() {
   const cli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npx-cli.js');
   return process.platform === 'win32' && fs.existsSync(cli) ? [process.execPath, [cli, ...args]] : ['npx', args];
 }
+
+/** The same server with the browser from src/stealth, for automation mode. */
+const stealthCommand = () => [process.execPath, [path.join(__dirname, 'stealth-server.cjs')]];
 
 /**
  * Which browser to use. --session <name> keeps a separate profile, so that several agents can
@@ -85,6 +89,7 @@ class Proxy {
     this.gate = new Gate({ dir, policy: this.policy, ask: ask || (card => this.askUser(card)) });
     this.window = new ApprovalWindow({ gate: this.gate, timeoutMs: this.policy.rules.approvalTimeoutSec * 1000, ...(open && { open }), ...windowOptions(env) });
     this.gate.control = async (on, message) => this.link.peer()?.call('userControl', { on, message });
+    this.gate.solver = async () => this.link.peer()?.call('solveCaptcha');
     this.recorder = new Recorder({ dir });
     this.calls = new Map(); // id sent to Playwright MCP -> what to do with the answer
     this.asking = new Map();
@@ -94,15 +99,19 @@ class Proxy {
 
   async start() {
     const gate = this.gate;
-    this.link = await listen(Object.fromEntries(['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread']
+    this.link = await listen(Object.fromEntries(['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread', 'captchaAttempt']
       .map(name => [name, args => gate[name](...(args || []))])));
     await this.window.start();
     // Only when asked to listen elsewhere: the user has to open this address by hand there.
     if (this.env.AGENTIC_HUMAN_APPROVAL_PORT) process.stderr.write(`AgenticHuman: approvals at ${this.window.url}\n`);
     process.stderr.write('AgenticHuman: ready. Questions the client cannot show open in a page on this computer.\n');
 
-    const [command, base] = this.command || playwrightCommand();
     const { args, extension } = browserArgs(this.dir, this.args);
+    const auto = automation(this.policy.rules, this.env);
+    const stealth = auto.on && !extension;
+    if (auto.on && extension) process.stderr.write('AgenticHuman: automation mode does not change a browser you already have open.\n');
+    this.gate.windowless = stealth && auto.headless !== 'false';
+    const [command, base] = this.command || (stealth ? stealthCommand() : playwrightCommand());
     this.server = spawn(command, [...base, '--config', path.join(__dirname, 'mcp-config.json'),
       '--init-page', path.join(__dirname, 'calm-page.cjs'), '--timeout-action', '10000', ...args],
     { stdio: ['pipe', 'pipe', 'inherit'], env: { ...this.env, AGENTIC_HUMAN_GATE: this.link.address, ...(extension && { AGENTIC_HUMAN_OWN_BROWSER: '1' }) } });
@@ -230,7 +239,7 @@ class Proxy {
         if (!args.text && !args.url && !args.gone) return text('Give text, gone or url.', true);
         g.expect(args);
         return text('Noted. It is checked after the next approved action.');
-      case 'human_takeover': return reply(await g.takeover(args.message));
+      case 'human_takeover': return reply(await g.takeover(args.message, { captcha: args.captcha === true }));
       case 'human_from_user': g.fromUser(args.values || []); return text('Noted.');
       case 'human_record':
         if (args.action === 'start') { this.recorder.start(args.name); return text('Recording. Steps that work are kept.'); }
@@ -247,4 +256,4 @@ class Proxy {
 
 const dataDir = (env = process.env) => env.AGENTIC_HUMAN_HOME || path.join(os.homedir(), '.agentic-human');
 
-module.exports = { Proxy, HUMAN_TOOLS, dataDir, playwrightCommand, browserArgs, text };
+module.exports = { Proxy, HUMAN_TOOLS, dataDir, playwrightCommand, stealthCommand, browserArgs, text };

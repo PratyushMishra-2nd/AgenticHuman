@@ -26,6 +26,7 @@ async function createHuman(page, { onApproval, config, dir = dataDir(), hosts } 
   const context = page.context();
   useLayer(layer, context);
   gate.control = (on, message) => layer.setUserControl(page, on, message);
+  gate.solver = () => layer.solveCaptcha(page);
   await layer.attach(page);
   context.on('page', p => layer.attach(p).catch(() => {}));
   return {
@@ -37,11 +38,15 @@ async function createHuman(page, { onApproval, config, dir = dataDir(), hosts } 
     propose: task => gate.propose(task),
     rehearse: goal => gate.startRehearsal(goal),
     reviewPlan: () => gate.reviewPlan(),
-    takeover: message => gate.takeover(message),
+    /** { captcha: true } lets automation mode try first. */
+    takeover: (message, options) => gate.takeover(message, options),
     pause: () => gate.setPaused(true), resume: () => gate.setPaused(false), stop: () => gate.stop(),
     status: () => gate.status(),
     close: () => window?.close(),
   };
 }
 
-module.exports = { createHuman, Gate, Policy, cardText };
+/** { browser, context, page } from the stealth launcher. Takes the options in src/stealth/README.md. */
+const launchStealthBrowser = options => require('./captcha.cjs').loadStealth().launchStealthBrowser(options);
+
+module.exports = { createHuman, launchStealthBrowser, Gate, Policy, cardText };

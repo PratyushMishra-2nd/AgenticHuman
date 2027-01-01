@@ -12,7 +12,8 @@ const HELP = `agentic-human: see and approve what your browser agent really send
       --extension                       Your own open Chrome, through the Playwright Extension
   init [client] [--write]               Show, or write, the settings for a client:
                                         ${'claude, cursor, vscode, codex, gemini, windsurf, claude-desktop'}
-  doctor                                Check this computer
+  doctor [--verbose]                    Check this computer, and with --verbose automation mode
+  config set <key> <value>              automationMode, captchaProvider, captchaApiKey or headless
   site <host> [--read | --deny]         Allow a site, allow reading only, or block it
   log [show | html | clip | verify | head] [file]
                                         The newest run, unless you name a file
@@ -75,7 +76,7 @@ function init(client, write) {
   return say(`Written: ${file}${old ? `\nThe old file is in ${file}.before-agentic-human` : ''}\nRestart ${client}.`);
 }
 
-function doctor() {
+function doctor({ verbose } = {}) {
   const { Policy, configFile } = require('./policy.cjs');
   const { playwrightCommand } = require('./proxy.cjs');
   const ok = (good, text) => say(`${good ? 'ok ' : 'NO '} ${text}`);
@@ -94,6 +95,36 @@ function doctor() {
     fs.accessSync(dataDir(), fs.constants.W_OK);
     ok(true, `Can write to ${dataDir()}`);
   } catch (e) { ok(false, e.message); }
+  if (verbose) automationReport(ok);
+}
+
+/** Says whether things are set, never what they are set to. */
+function automationReport(ok) {
+  const { Policy, automation } = require('./policy.cjs');
+  let a;
+  try { const p = new Policy(); a = automation(p.rules, p.env); } catch { return; } // doctor has already said why
+  const set = value => (value ? 'set' : 'not set');
+  say(`\nautomationMode: ${a.on}`);
+  try {
+    require('./captcha.cjs').loadStealth();
+    ok(true, 'Stealth launcher: loaded');
+    const chromium = require('playwright').chromium.executablePath();
+    ok(fs.existsSync(chromium), `Chromium for it${fs.existsSync(chromium) ? '' : ': run "npx playwright install chromium" in the agentic-human folder'}`);
+  } catch (e) { ok(false, `Stealth launcher: not loaded (${e.message.split('\n')[0]})`); }
+  say(`CAPTCHA provider: ${set(a.provider !== 'none')}`);
+  say(`CAPTCHA API key: ${set(a.apiKey)}`);
+  say(`Proxy: ${set(a.proxy)}`);
+  say(`headless: ${a.headless === 'false' ? 'false' : `${a.headless}. There is no window, so you cannot take over. "agentic-human config set headless false" shows one`}`);
+}
+
+const SETTABLE = ['automationMode', 'captchaProvider', 'captchaApiKey', 'headless'];
+function config([what, key, value]) {
+  if (what !== 'set' || !SETTABLE.includes(key) || value === undefined) throw new Error(`Use: config set <${SETTABLE.join(' | ')}> <value>`);
+  if (key === 'automationMode' && !['true', 'false'].includes(value)) throw new Error('automationMode must be true or false');
+  const { Policy } = require('./policy.cjs');
+  new Policy().set(key, key === 'automationMode' ? value === 'true' : value);
+  say(`${key}: ${key === 'captchaApiKey' ? (value ? 'set (hidden)' : 'not set') : value}`);
+  if (key === 'automationMode' || key === 'headless') say('Restart your client, so that the browser starts this way.');
 }
 
 function site(host, o) {
@@ -110,7 +141,7 @@ function log([what = 'show', name], o) {
   const folder = path.join(dataDir(), 'log');
   const file = name || (fs.existsSync(folder) && fs.readdirSync(folder).filter(f => f.endsWith('.jsonl')).sort().map(f => path.join(folder, f)).at(-1));
   if (!file) return say('There is no log yet.');
-  if (what === 'show') return readLog(file).forEach(({ event: { at, type, label = '', host = '', status = '', reason = '' } }) => say([at.slice(11, 19), type.padEnd(17), label, host, status, reason].filter(Boolean).join('  ')));
+  if (what === 'show') return readLog(file).forEach(({ event: { at, type, label = '', host = '', status = '', reason = '', attempt: a = {} } }) => say([at.slice(11, 19), type.padEnd(17), label, host, status, reason, a.type, a.provider, a.result, a.reason].filter(Boolean).join('  ')));
   if (what === 'head') return say(`${verifyLog(file).head}  ${file}\nKeep this somewhere else. Later: agentic-human log verify "${file}" --head <hash>`);
   if (what === 'verify') {
     const r = verifyLog(file, typeof o.head === 'string' ? o.head : undefined);
@@ -171,7 +202,8 @@ async function main([command, ...rest]) {
       return proxy.start();
     }
     case 'init': return init(o._[0] || (typeof o.write === 'string' ? o.write : undefined), !!o.write);
-    case 'doctor': return doctor();
+    case 'doctor': return doctor(o);
+    case 'config': return config(o._);
     case 'site': return site(o._[0] || [o.read, o.deny].find(x => typeof x === 'string'), o);
     case 'log': return log(o._, o);
     case 'recipe': {

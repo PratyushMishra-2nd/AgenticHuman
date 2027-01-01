@@ -8,7 +8,8 @@ const os = require('os');
 const path = require('path');
 const { riskOf, clean, normalizeKey, isSubmitKey } = require('./risk.cjs');
 const { isAllowedUrl, refusal } = require('./settings.cjs');
-const { Policy } = require('./policy.cjs');
+const { Policy, automation, canSolve } = require('./policy.cjs');
+const { defaultSolver, TOKEN_LIFE_MS, CALLBACK_LABEL } = require('./captcha.cjs');
 const { isWrite, parseBody, sameSite, siteKey, hostOf } = require('./requests.cjs');
 const { connect } = require('./link.cjs');
 const { readFacts, findHiddenOrders, clickArea, draw, installKeys } = require('./in-page.cjs');
@@ -24,15 +25,16 @@ const SPEEDS = {
 const MAX_TYPING_MS = 90_000; // long texts speed up to stay near this
 const WATCH_MS = 10_000; // requests this long after an action still belong to it
 const TYPEABLE = new Set(['text', 'search', 'email', 'url', 'tel']);
+const CAPTCHA_PROVIDERS = ['2captcha', 'capsolver', 'anticaptcha'];
 const PATCHED = Symbol.for('agentic-human.patched');
 
 const sleep = ms => (ms > 0 ? new Promise(r => setTimeout(r, ms)) : undefined);
 const stopped = reason => new Error(`Stopped: ${reason}`);
-const REMOTE = ['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread'];
+const REMOTE = ['ready', 'checkUrl', 'checkAction', 'stillSame', 'checkRequest', 'finish', 'setPaused', 'expected', 'unread', 'captchaAttempt'];
 
 class Layer {
-  constructor({ gate, policy = new Policy(), env = process.env }) {
-    Object.assign(this, { gate, policy, env, pages: new WeakMap(), contexts: new WeakMap() });
+  constructor({ gate, policy = new Policy(), env = process.env, solver = defaultSolver }) {
+    Object.assign(this, { gate, policy, env, solver, pages: new WeakMap(), contexts: new WeakMap() });
     const { seed } = policy.rules;
     this.random = seed === null ? () => Math.random() : seeded(Number(seed));
     this.held = false; // clutch
@@ -138,7 +140,7 @@ class Layer {
   async onRequest(context, route) {
     const watch = this.contexts.get(context), request = route.request();
     const info = { method: request.method(), type: request.resourceType(), navigation: request.isNavigationRequest() };
-    if (!isWrite(info) || this.userControl || Date.now() > watch.until) return route.fallback();
+    if (!isWrite(info) || this.userControl || (!watch.solving && Date.now() > watch.until)) return route.fallback();
     let page = '';
     try { page = request.frame().url(); } catch {}
     // Statistics and other background traffic to other sites is not held, except in a rehearsal.
@@ -354,6 +356,67 @@ class Layer {
     const result = await this.watched(page, verdict, () => input(position, s));
     await this.pace(page, s.after);
     return result;
+  }
+
+  /**
+   * Automation mode: has the CAPTCHA on this page solved, without telling the page. If the page
+   * wants to be told through a callback, the user is asked first, because that can submit the form.
+   * The token stays in here. Returns { ok, callback } or { ok: false, reason, refused }.
+   */
+  async solveCaptcha(page) {
+    const settings = automation(this.policy.rules, this.policy.env);
+    if (!page || !canSolve(settings)) return { ok: false, reason: 'not-configured' };
+    const watch = this.contexts.get(page.context?.());
+    const refused = e => ({ ok: false, refused: true, reason: String(e.message).replace(/^Stopped: /, '') });
+    try {
+      this.requireAllowed(page);
+      await this.free(page);
+    } catch (e) { return refused(e); }
+    if (watch) watch.solving = true; // filling in the token can wake the page's own scripts, so hold what they send
+    try {
+      const found = await this.solver.detectCaptcha(page);
+      if (!found.type) return { ok: false, reason: 'not-found' };
+      const where = page.url();
+      const solved = await this.attempt(page, found, settings);
+      if (!solved.ok) return solved;
+      const pending = { type: solved.type, token: solved.token, callbackName: found.callbackName, siteKey: found.siteKey, at: Date.now() };
+      if (!(await this.solver.hasCallback(page))) return { ok: true, callback: false };
+
+      const look = async () => {
+        const facts = await this.solver.callbackFacts(page);
+        return { ...facts, action: 'captcha', visible: facts.tag === 'button' && facts.visible || CALLBACK_LABEL, name: '', submits: false, twins: [] };
+      };
+      const facts = await look();
+      let verdict;
+      try {
+        verdict = await this.approve(page, facts);
+        await this.free(page);
+        if (verdict.clutch) await this.clutch(page);
+      } catch (e) { return refused(e); }
+      if (page.url() !== where) return { ok: false, reason: 'page-changed' };
+      if (Date.now() - pending.at > TOKEN_LIFE_MS) return { ok: false, reason: 'token-expired' };
+      const same = await this.gate.stillSame(await look());
+      if (!same.ok) return { ok: false, reason: 'page-changed' };
+      let fired = false;
+      try {
+        await this.watched(page, verdict, async () => { fired = await this.solver.fireCallback(page, pending); });
+      } catch (e) { return refused(e); }
+      return fired ? { ok: true, callback: true } : { ok: false, reason: 'page-changed' };
+    } catch {
+      return { ok: false, reason: 'page-error' }; // the message could quote the page, so it is left out
+    } finally {
+      if (watch) Object.assign(watch, { solving: false, until: Date.now() + WATCH_MS });
+    }
+  }
+  /** One paid attempt, and its line in the log. */
+  async attempt(page, found, { provider, apiKey }) {
+    const solved = await this.solver.solveCaptcha({ page, provider, apiKey, triggerCallback: false, logger: () => {} })
+      .catch(() => ({ ok: false, reason: 'page-error' }));
+    // Codes only. Anything longer could be text from the provider or the page.
+    const reason = solved.ok ? undefined : /^[\w-]{1,60}$/.test(solved.reason) && solved.reason !== apiKey ? solved.reason : 'provider-error';
+    await this.gate.captchaAttempt({ timestamp: new Date().toISOString(), type: found.type, provider: CAPTCHA_PROVIDERS.includes(provider) ? provider : 'unknown',
+      result: solved.ok ? 'solved' : 'failed', reason });
+    return solved.ok ? solved : { ok: false, reason };
   }
 
   // Links to other hosts are stopped by the route. This counts profile pages.
@@ -617,6 +680,7 @@ async function initPage({ page }) {
       ink: ({ source }) => layer.show(current.page, { ink: { source } }),
       reaction: ms => { layer.reaction = ms; },
       url: () => current.page?.url() || '',
+      solveCaptcha: () => layer.solveCaptcha(current.page),
     });
     delete process.env.AGENTIC_HUMAN_GATE;
     const gate = Object.fromEntries(REMOTE.map(name => [name, (...args) => peer.call(name, args)]));

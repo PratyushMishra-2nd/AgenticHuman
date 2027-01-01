@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npx playwright-core install --with-deps chrome
 COPY scripts scripts
+COPY src src
 COPY practice practice
 COPY docker/start.sh /start.sh
 RUN chmod +x /start.sh && useradd --create-home agent && mkdir /data && chown agent /data

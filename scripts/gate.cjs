@@ -9,7 +9,7 @@ const { HumanBehaviorScheduler, fingerprint } = require('./scheduler.cjs');
 const { isAllowedUrl, refusal } = require('./settings.cjs');
 const { auditSource, selfTestSource } = require('./audit.cjs');
 const { surprises, forDisplay, sameSite, hostOf, SECRET } = require('./requests.cjs');
-const { Policy } = require('./policy.cjs');
+const { Policy, automation, canSolve } = require('./policy.cjs');
 const { Journal } = require('./journal.cjs');
 
 const AUDITS = { 'agentic-human:audit': auditSource, 'agentic-human:audit-selftest': selfTestSource };
@@ -55,6 +55,8 @@ class Gate {
     this.typed = new Map(); // what the agent typed -> user | page | unknown
     this.expectation = null;
     this.control = async () => {}; // set by whoever can reach the browser window
+    this.solver = null; // the same, for automation mode: solves the CAPTCHA on the open page
+    this.windowless = false; // the browser has no window the user could take over
   }
 
   /* ---------- where things come from ---------- */
@@ -86,12 +88,39 @@ class Gate {
     return e;
   }
 
+  /**
+   * Automation mode only. null means the user has to do it: the mode is off, nothing is set
+   * up, or solving did not work. In a rehearsal nothing is solved, because that costs money.
+   */
+  async solveCaptcha() {
+    if (!this.solver || this.mode === 'rehearse' || !canSolve(automation(this.policy.rules, this.policy.env))) return null;
+    const ready = await this.ready();
+    if (!ready.ok) return ready;
+    this.begin({});
+    this.grant = null; // an earlier yes must not cover what happens now
+    const result = (await this.solver().catch(() => null)) || { ok: false, reason: 'page-error' };
+    if (result.ok) return { ok: true, next: result.callback
+      ? 'The CAPTCHA is solved and the page was told. It may have moved on. Take a new snapshot first.'
+      : 'The CAPTCHA is solved. Take a new snapshot and go on. If the page still asks for it, call human_takeover without "captcha".' };
+    this.grant = null;
+    if (result.refused) return no(result.reason); // the user said no: do not ask them again another way
+    this.journal.write('captcha-fallback', { reason: result.reason });
+    return null;
+  }
+  /** One line per attempt. The page layer passes no key and no token. */
+  captchaAttempt({ timestamp, type, provider, result, reason }) {
+    this.journal.write('captcha', { attempt: { timestamp, type, provider, result, ...(reason && { reason }) } });
+  }
+
   /** The user does a step by hand. Returns when they give the browser back. */
-  async takeover(message) {
+  async takeover(message, { captcha = false } = {}) {
+    const solved = captcha ? await this.solveCaptcha() : null;
+    if (solved) return solved;
     this.journal.write('takeover', { message });
     await this.control(true, message);
     try {
-      const answer = await this.ask({ type: 'takeover', title: message || 'The agent needs you for a step', kind: '', why: 'only you can do this' });
+      const answer = await this.ask({ type: 'takeover', title: message || 'The agent needs you for a step', kind: '',
+        why: `only you can do this${this.windowless ? '. The browser has no window now: run "agentic-human config set headless false" and restart to see it' : ''}` });
       this.journal.write('handed-back', { decision: answer.decision, note: answer.note });
       return answer.decision === 'allow'
         ? { ok: true, note: answer.note || '', next: 'The page may have changed. Take a new snapshot first.' }
@@ -237,6 +266,7 @@ class Gate {
     if (!kind && facts.payment && (facts.submits || labels.some(isVague))) [kind, why] = ['payment', 'the page asks for payment details'];
     if (!kind && facts.action !== 'press' && facts.submits && !facts.search && facts.form?.method === 'post' && (unnamed || labels.some(isVague)))
       [kind, why] = ['commit', unnamed ? 'the button has no readable label' : 'the button does not say what it does'];
+    if (facts.action === 'captcha') [kind, why] = [facts.payment ? 'payment' : kind || 'commit', 'the page runs its own code once the CAPTCHA is solved, and that can submit the form'];
     if (!kind && facts.action === 'drag') [kind, why] = [riskOf(facts.target), 'where it is dropped'];
     const visible = clean(facts.visible), name = clean(facts.name);
     const mislabelled = !!visible && !!name && riskOf(visible) !== riskOf(name) && !sameLabel(visible, name);
@@ -278,8 +308,10 @@ class Gate {
     if (!slot.ok) return slot;
 
     const before = this.journal.sentBefore(key, RESEND_MS);
+    // In automation mode nothing given earlier covers a risky action: each one gets its own card.
+    const strict = this.policy.rules.automationMode && !!kind;
     const card = {
-      type: 'action', kind, title: `${facts.action === 'press' ? `Press ${facts.key} in` : 'Click'} "${label}"`, host,
+      type: 'action', kind, title: `${{ press: `Press ${facts.key} in`, captcha: 'Tell the page its CAPTCHA is solved:' }[facts.action] || 'Click'} "${label}"`, host, once: strict,
       url: facts.url, why: why || (ruling === 'ask' ? 'your site rules' : review?.reason), visible: clean(facts.visible), name: clean(facts.name), mislabelled,
       destination: facts.form?.action || facts.href || '', fields: forDisplay(visibleFields(facts.form?.fields)),
       near: facts.near || '', twins: (facts.twins || []).map(t => t.near).filter(Boolean),
@@ -289,8 +321,8 @@ class Gate {
     };
     let by = null;
     // Payments and deletions are never covered by a wider permission given earlier.
-    if (this.mode === 'perform' && this.takeStep(key)) by = 'plan';
-    else if (!before && !mislabelled && !card.flinch.length) {
+    if (this.mode === 'perform' && this.takeStep(key)) by = strict ? null : 'plan';
+    else if (!strict && !before && !mislabelled && !card.flinch.length) {
       if (ruling === 'allow') by = 'site rule';
       else if (review?.decision === 'allow') by = 'reviewer';
       else if (this.contractCovers(host, kind)) by = 'contract';
@@ -304,7 +336,7 @@ class Gate {
         return no(this.refusalText(answer));
       }
       by = 'user';
-      if (answer.remember && kind !== 'payment' && kind !== 'destructive') this.policy.remember(host, 'allow', label);
+      if (answer.remember && !strict && kind !== 'payment' && kind !== 'destructive') this.policy.remember(host, 'allow', label);
     }
     if (slot.waitMs) await this.sleep(slot.waitMs);
     Object.assign(this.grant, { approved: true, by, key, category, host, extra: [] });
@@ -342,7 +374,8 @@ class Gate {
       return no('Held back: this is a rehearsal.', { rehearsal: true });
     }
     if (this.policy.site(hostOf(request.page)).access === 'read') return this.refuse(`${host} is set to read only.`, shown);
-    if (this.policy.writeAllowed(host, pathname)) return { ok: true, quiet: true };
+    const strict = this.policy.rules.automationMode;
+    if (!(strict && g?.kind) && this.policy.writeAllowed(host, pathname)) return { ok: true, quiet: true };
     const mode = this.policy.rules.writeGuard;
     const extra = surprises(g?.said || [], request);
     const covered = g?.approved && (sameSite(request.url, g.url) || sameSite(request.url, g.page));
@@ -356,11 +389,11 @@ class Gate {
       type: 'request', kind: g?.kind || 'commit', host, title: covered ? 'This sends more than you approved' : `Send data to ${host}`,
       why: covered ? 'the request does not match what you were shown' : 'the last action caused it, and nothing said it would send something',
       destination: `${request.method} ${request.url.split('?')[0]}`, fields: shown.fields, readable: request.readable, surprises: extra,
-      button: g?.label || '',
+      button: g?.label || '', once: strict,
     });
     this.journal.write(answer.decision === 'allow' ? 'sent' : 'held-back', { ...shown, surprises: extra, by: 'user' });
     if (answer.decision !== 'allow') return no(this.refusalText(answer));
-    if (answer.remember) this.policy.remember(host, 'writes', pathname);
+    if (answer.remember && !strict) this.policy.remember(host, 'writes', pathname);
     if (g) g.said.push(...extra.map(e => e.value));
     return { ok: true };
   }
@@ -390,6 +423,7 @@ class Gate {
   async propose({ goal, hosts = [], actions = {}, minutes = 30 }) {
     const bad = hosts.filter(h => !isAllowedUrl(`https://${h}`, this.policy.hosts));
     if (bad.length) return this.refuse(`Not on the allowed host list: ${bad.join(', ')}.`);
+    if (this.policy.rules.automationMode) return no('In automation mode every risky action is asked one by one, so there is no permission for a whole task. Just do the steps.');
     const counts = Object.fromEntries(Object.entries(actions).filter(([k, n]) => ['message', 'commit'].includes(k) && Number.isInteger(n) && n > 0));
     const mins = Math.min(Math.max(1, Number(minutes) || 30), 240);
     const answer = await this.ask({
