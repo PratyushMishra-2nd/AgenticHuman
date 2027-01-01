@@ -44,7 +44,7 @@ const note=$('input',{type:'text',placeholder:c.type==='takeover'?'Anything the 
 const send=(decision,remember)=>call('answer',{id:c.id,decision,note:note.value,remember});const row=$('div',{className:'row'});
 if(c.type==='takeover')row.append($('button',{className:'go',textContent:"I'm done",onclick:()=>send('allow')}),$('button',{textContent:'Skip this',onclick:()=>send('deny')}));
 else{row.append($('button',{className:'go',textContent:'Allow once',onclick:()=>send('allow')}),$('button',{textContent:'No',onclick:()=>send('deny')}));
-if((c.type==='action'&&!['payment','destructive'].includes(c.kind))||c.type==='request'&&!(c.surprises||[]).length)row.append($('button',{textContent:'Always on this site',onclick:()=>send('allow',true)}));
+if(!c.once&&((c.type==='action'&&!['payment','destructive'].includes(c.kind))||c.type==='request'&&!(c.surprises||[]).length))row.append($('button',{textContent:'Always on this site',onclick:()=>send('allow',true)}));
 if(c.type==='action')row.append($('button',{textContent:'Never on this site',onclick:()=>send('deny',true)}))}
 box.append(row);main.append(box)}
 pause.onclick=()=>call('pause');stop.onclick=()=>confirm('Stop the agent for good?')&&call('stop');

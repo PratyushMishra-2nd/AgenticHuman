@@ -41,3 +41,10 @@ queue. Released into the public domain under the Unlicense.
 https://github.com/microsoft/playwright-mcp
 
 Used as a dependency, not copied. Apache License 2.0, Copyright (c) Microsoft Corporation.
+
+## browser-stealth
+
+`src/stealth/` is an unmodified copy of the standalone browser-stealth module, version 1.1.0, by the
+author of this project. It starts the browser and solves CAPTCHAs in automation mode. Its packages are
+dependencies, not copies: `playwright-extra`, `puppeteer-extra-plugin-stealth` and `axios`, all MIT, and
+`playwright`, Apache License 2.0. Change the standalone module and copy it again. Do not edit it here.

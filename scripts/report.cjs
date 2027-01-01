@@ -9,6 +9,7 @@ const TITLES = {
   did: 'Did', approved: 'Approved', declined: 'You said no', refused: 'Refused', sent: 'Sent', 'held-back': 'Held back', receipt: 'Receipt',
   paused: 'Paused', resumed: 'Resumed', stopped: 'Stopped', takeover: 'Your turn', 'handed-back': 'Handed back', contract: 'Permission for a task',
   rehearsal: 'Rehearsal', rehearsed: 'Rehearsed', 'rehearsed-request': 'Would send', plan: 'Plan reviewed', tool: 'Tool',
+  captcha: 'CAPTCHA attempt', 'captcha-fallback': 'CAPTCHA left to you',
 };
 
 function toHtml(file) {
@@ -17,7 +18,7 @@ function toHtml(file) {
     const fields = (e.fields || []).map(f => `<div><b>${esc(f.label || f.name)}</b> ${esc(f.value)}</div>`).join('');
     const shots = (e.shots || []).filter(s => fs.existsSync(s)).map(s => `<img alt="" src="data:image/jpeg;base64,${fs.readFileSync(s).toString('base64')}">`).join('');
     const main = [e.label && `"${esc(e.label)}"`, e.host && `on ${esc(e.host)}`, e.method && `${esc(e.method)} ${esc(e.path)}`, e.status && `<b>${esc(e.status)}</b>`,
-      e.by && `by ${esc(e.by)}`, esc(e.reason || e.note || e.message || e.goal || '')].filter(Boolean).join(' ');
+      e.by && `by ${esc(e.by)}`, e.attempt && esc([e.attempt.type, e.attempt.provider, e.attempt.result, e.attempt.reason].filter(Boolean).join(', ')), esc(e.reason || e.note || e.message || e.goal || '')].filter(Boolean).join(' ');
     return `<li class="${esc(e.type)}"><time>${esc(e.at.slice(11, 19))}</time><div><strong>${esc(TITLES[e.type] || e.type)}</strong> ${main}${fields}${shots}</div></li>`;
   }).join('\n');
   return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Agent run</title><style>

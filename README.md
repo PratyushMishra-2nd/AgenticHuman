@@ -69,8 +69,8 @@ Loading
 
 **Automation mode** (opt-in) layers two additional modules on top of this pipeline:
 
-  * `src/stealth-browser.js` applies `playwright-extra` + `puppeteer-extra-plugin-stealth` to the browser context.
-  * `src/captcha-solver.js` detects reCAPTCHA / hCaptcha / Cloudflare Turnstile and solves via a third-party API.
+  * `scripts/stealth-server.cjs` starts the same Playwright MCP with a browser from `src/stealth`.
+  * `human_takeover` lets a CAPTCHA provider try before it asks you.
 
 The approval gate is **not** removed in automation mode. Payments, deletions, messages and commits still require your yes. Stealth and CAPTCHA solving only affect how the browser presents itself and how challenges are handled.
 
@@ -141,7 +141,9 @@ Key | Default | Meaning
 `screenshots`, `video` | `false` | Pictures around approved actions, or a video of each tab. They can show private data  
 `automationMode` | `false` | Enable stealth browser + automatic CAPTCHA solving. See **Automation mode** below  
 `captchaProvider` | `"none"` | `2captcha`, `capsolver`, `anticaptcha`, or `none`  
-`captchaApiKey` | `""` | API key for the chosen provider. Can also be set via `CAPTCHA_API_KEY` env var  
+`captchaApiKey` | `""` | API key for the chosen provider. Or set the `CAPTCHA_API_KEY` environment variable  
+`proxy` | `null` | `{ "server", "username", "password" }`. Automation mode only  
+`headless` | `"new"` | `"new"`, `"true"` or `"false"`. Automation mode only. **Only `"false"` shows a window you can take over**  
 
 **Reviewer.** With `"mode": "advise"` it can only make things stricter. With `"mode": "decide"` its yes replaces yours, payments included. A page can try to talk a model into a yes, so use `decide` only where a mistake costs nothing.
 
@@ -149,54 +151,59 @@ Daily caps are in `limits.json` in the same folder: `{"limits": {"message": 10}}
 
 ## Automation mode
 
-**Off by default.** When `"automationMode": true` is set in `~/.agentic-human/config.json`, AgenticHuman swaps its Playwright launcher for a stealth-configured one and enables automatic CAPTCHA solving on allowed hosts.
+**Off by default.** Turn it on, then restart your client:
 
-### What it does
+    agentic-human config set automationMode true
+    agentic-human config set headless false
+    agentic-human config set captchaProvider capsolver
+    agentic-human config set captchaApiKey <key>
+    agentic-human doctor --verbose
 
-  * **Stealth layer**: `playwright-extra` + `puppeteer-extra-plugin-stealth`. Patches `navigator.webdriver`, WebGL, Canvas, and other JavaScript fingerprint signals. Launches with `--disable-blink-features=AutomationControlled`, a realistic viewport and a current Chrome user-agent.
-  * **CAPTCHA solver**: `src/captcha-solver.js` detects reCAPTCHA v2/v3, hCaptcha and Cloudflare Turnstile by scanning for iframes and siteKey elements. Calls the configured provider, polls for a token, and injects it into the page.
-  * **Fallback**: if no provider is configured or solving fails, the existing `human_takeover` flow is used.
+The stealth browser is Playwright's own Chromium, not your Chrome, and needs Node.js 20 or newer. If `doctor --verbose` says it is missing, run `npx playwright install chromium` in the agentic-human folder.
+
+> **Before you turn it on:** a CAPTCHA provider charges for each solve, and is sent the full address of the page and its site key. Many sites forbid automation or CAPTCHA solving. Follow the terms of each site you use it on.
+
+### What it enables
+
+  * **Stealth launcher.** `playwright-extra` and `puppeteer-extra-plugin-stealth` hide common signs of automation, such as `navigator.webdriver`.
+  * **CAPTCHA solver.** When the agent calls `human_takeover` with `captcha: true`, your provider tries first. It covers reCAPTCHA v2, Cloudflare Turnstile widgets, and hCaptcha if your provider still offers it.
 
 ### What it does not do
 
-  * **Does not bypass the approval gate.** Payments, deletions, messages and commits still require your yes.
-  * **Does not hide from logins or 2FA.** `human_takeover` is still used for authentication.
-  * **Does not guarantee success.** Stealth plugins handle the JavaScript fingerprint layer only. TLS fingerprints, IP reputation and behavioral scoring are separate concerns. Residential proxies are not included.
+  * **It does not get past the approval gate. It makes it stricter.** Payments, deletions, messages and commits each get their own card. "Always allow", site `allow` rules, a reviewer's yes, `human_propose_task` and an approved rehearsal do not cover them. Your own `writes` paths and `writeGuard: "off"` still let through background requests that no risky action caused.
+  * **It does not tell the page that a CAPTCHA is solved without asking you.** Many sites submit the form at that moment, so you get a card with the form first. A no means the page is not told.
+  * **It does not solve reCAPTCHA v3 or Enterprise**, or Cloudflare's full-page check.
+  * **It does not log you in.** Logins and codes are still yours.
+  * **It guarantees nothing.** Sites also look at your address, TLS and behaviour.
 
-### Configuration
+### When solving does not work
 
-Set via `~/.agentic-human/config.json` or environment variables:
+You get the browser through `human_takeover`, as in the default mode, and the reason is in the log. This happens when no provider or key is set, no CAPTCHA is found, the kind is not supported, the provider fails, the page changes, or the token is older than 110 seconds by the time you approve. Nothing is solved during a rehearsal.
 
-    {
-      "automationMode": true,
-      "captchaProvider": "capsolver",
-      "captchaApiKey": ""
-    }
+With `headless` at `"new"` or `"true"` there is no window, so you cannot do the step yourself. Use `"false"` unless nobody needs to step in.
 
-    CAPTCHA_PROVIDER=capsolver
-    CAPTCHA_API_KEY=your-key-here
-    HEADLESS=new
+### Settings
 
-Supported providers and their approximate Turnstile pricing:
+Key | Default | Environment variable
+---|---|---
+`automationMode` | `false` |
+`captchaProvider` | `"none"` | `CAPTCHA_PROVIDER`
+`captchaApiKey` | `""` | `CAPTCHA_API_KEY`
+`proxy` | `null` | `PROXY_SERVER`, `PROXY_USERNAME`, `PROXY_PASSWORD`
+`headless` | `"new"` | `HEADLESS`
 
-Provider | Reference price (USD / 1000 Turnstile solves)  
----|---  
-CapSolver | ~$1.20  
-2Captcha | ~$1.45  
-Anti-Captcha | ~$2.00  
+A variable counts only where the file has the default, and only in automation mode. `.env.example` lists them. No `.env` file is read on its own: set the variables in your client's settings. A key given to `config set` can stay in your shell history.
 
-### Enabling automation mode
+### Good to know
 
-    # Edit ~/.agentic-human/config.json to set "automationMode": true
-    # Or use the CLI (coming soon)
-    agentic-human config set automationMode true
-
-    # Verify stealth is active
-    agentic-human doctor --verbose
+  * Each start has an **empty profile**. Logins are not kept, unlike in the default mode.
+  * `--session`, `--headless` and other browser options after `mcp` have no effect. `--proxy-server` stops the start, so that your address is not shown by mistake.
+  * With `--extension` or `--cdp-endpoint` your own browser is used as it is. Only the CAPTCHA solver applies.
+  * The Docker image does not include the Chromium it needs.
 
 ### Logging
 
-Every CAPTCHA solve attempt is logged with timestamp, type and result. Stealth launch arguments are recorded in the run log. Use `agentic-human log` to inspect.
+Each attempt is one `captcha` line with `timestamp`, `type`, `provider`, `result` and, if it failed, `reason`. Keys, proxy passwords and tokens are not logged.
 
 ## Which browser
 
@@ -240,19 +247,18 @@ Anything risky still waits for you.
     const human = await createHuman(page, {
       hosts: ['staging.example.org'],
       onApproval: async card => ({ decision: await askMyUser(card) ? 'allow' : 'deny' }),
-      automationMode: true,           // optional
-      captchaProvider: 'capsolver',   // optional
-      captchaApiKey: process.env.CAPTCHA_API_KEY,
     });
     await page.getByRole('button', { name: 'Send' }).click(); // asks first
 
 `page` is an ordinary Playwright page. Without `onApproval`, the local approval page is used.
 
+For automation mode, take `page` from `launchStealthBrowser()`, which this package also exports, pass `config: { automationMode: true, captchaProvider: 'capsolver', captchaApiKey: process.env.CAPTCHA_API_KEY }`, and call `human.takeover('CAPTCHA', { captcha: true })`.
+
 ## Pages that try to fool it
 
 `agentic-human practice` serves nine pages that try to get past the approval: a pay button called "Next", a label that changes when the mouse arrives, a link that sends data by script, a form that adds a recipient, hidden orders and more. Each says what it does, so you can try them on other tools too. The same address has a **stop drill** that measures how fast you react.
 
-`/agentic-human:audit-page` reports what a site can see of the automation. In default mode it hides nothing. In automation mode it still reports the same things — stealth evasions are not a guarantee.
+`/agentic-human:audit-page` reports what a site can see of the automation. In default mode it hides nothing. In automation mode it runs the same checks. Stealth can hide some signs from it, as it does from a site.
 
 ## Limits
 
@@ -276,7 +282,7 @@ Anything risky still waits for you.
   * Working hours, gaps, warm-up and typing slips are off. Turn them on under `schedule` and `typos`.
   * The approval hook is gone. The gate in the MCP server replaces it, so approvals work the same in every client.
   * `AGENTIC_HUMAN_ARGS="--allow-host <host>"` still works. `agentic-human site <host>` needs no restart.
-  * **New in 0.3**: `automationMode`, `captchaProvider`, `captchaApiKey` settings. Defaults are off/none, so existing behaviour is unchanged.
+  * **New**: `automationMode`, `captchaProvider`, `captchaApiKey`, `proxy` and `headless`. Automation mode is off by default. In every mode, CAPTCHA fields and unbroken values of 200 characters or more are now hidden on cards and in the log.
 
 ## Develop
 
@@ -286,7 +292,7 @@ Anything risky still waits for you.
     npm test
     node test/live.cjs    # opens Chrome and tries every practice attack
     node test/live-library.cjs    # opens Chrome: library, pause key, sockets, video
-    node test/stealth.cjs    # verifies stealth plugin is applied when automationMode is true
+    node test/live-automation.cjs    # opens the stealth Chromium on local pages, with a stand-in CAPTCHA provider
 
 Design reasons and sources: docs/research.md. Code and ideas from others: THIRD_PARTY.md.
 

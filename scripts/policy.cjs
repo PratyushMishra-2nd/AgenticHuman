@@ -29,11 +29,16 @@ const DEFAULTS = {
   webSockets: false, // also hold typed text that leaves over a WebSocket. Replaces the page's WebSocket object
   video: false, // a .webm of each tab, in the log folder. It can show private data
   screenshots: false, // pictures before and after approved actions, in the log. They can show private data
+  automationMode: false, // start the browser from src/stealth, and let a CAPTCHA provider try before the user is asked
+  captchaProvider: 'none', // none | 2captcha | capsolver | anticaptcha
+  captchaApiKey: '',
+  proxy: null, // { server, username, password }, in automation mode
+  headless: 'new', // new | true | false, in automation mode. Without a window you cannot take over
 };
 const CHOICES = {
   writeGuard: ['ask', 'block', 'off'], approvals: ['auto', 'client', 'window'],
   pace: ['adaptive', 'calm', 'normal', 'fast', 'instant'], personality: ['steady', 'careful', 'brisk', 'relaxed'],
-  focus: ['approval', 'always', 'never'],
+  focus: ['approval', 'always', 'never'], captchaProvider: ['none', '2captcha', 'capsolver', 'anticaptcha'], headless: ['new', 'true', 'false'],
 };
 const ACCESS = ['write', 'read', 'deny'];
 const KINDS = ['payment', 'destructive', 'message', 'commit'];
@@ -51,12 +56,30 @@ function validate(raw, where = 'config') {
     for (const list of ['allow', 'ask', 'deny', 'writes'])
       if (rule[list] && !Array.isArray(rule[list])) throw new Error(`${where}: "${list}" for ${host} must be a list`);
   }
+  if ('automationMode' in raw && typeof raw.automationMode !== 'boolean') throw new Error(`${where}: "automationMode" must be true or false`);
+  if ('captchaApiKey' in raw && typeof raw.captchaApiKey !== 'string') throw new Error(`${where}: "captchaApiKey" must be text`);
+  // The value is left out of the message: it can hold a password.
+  if (raw.proxy && (typeof raw.proxy.server !== 'string' || !raw.proxy.server || ['username', 'password'].some(k => raw.proxy[k] !== undefined && typeof raw.proxy[k] !== 'string')))
+    throw new Error(`${where}: "proxy" needs a server, and username and password as text`);
   if (raw.reviewer && !['advise', 'decide'].includes(raw.reviewer.mode)) throw new Error(`${where}: reviewer.mode must be advise or decide`);
   return {
     ...DEFAULTS, ...raw,
     schedule: { ...DEFAULTS.schedule, ...raw.schedule }, overlays: { ...DEFAULTS.overlays, ...raw.overlays },
   };
 }
+
+/** The automation settings. What the file leaves at its default can come from the environment. */
+function automation(rules, env = process.env) {
+  const from = name => String(env[name] || '').trim();
+  return {
+    on: rules.automationMode,
+    provider: rules.captchaProvider !== 'none' ? rules.captchaProvider : from('CAPTCHA_PROVIDER').toLowerCase() || 'none',
+    apiKey: rules.captchaApiKey || from('CAPTCHA_API_KEY'),
+    proxy: rules.proxy || (from('PROXY_SERVER') ? { server: from('PROXY_SERVER'), username: from('PROXY_USERNAME') || undefined, password: env.PROXY_PASSWORD || undefined } : null),
+    headless: rules.headless !== 'new' ? rules.headless : from('HEADLESS').toLowerCase() || 'new',
+  };
+}
+const canSolve = a => a.on && a.provider !== 'none' && !!a.apiKey;
 
 const glob = pattern => new RegExp(`^${String(pattern).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`, 'i');
 const hostMatches = (pattern, host) => (pattern.startsWith('*.') ? host.endsWith(pattern.slice(1)) : pattern === host);
@@ -124,16 +147,24 @@ class Policy {
     // A page chooses its own labels. One called "*" or "message" must not become a rule for everything.
     if (list !== 'access' && list !== 'writes' && (rule.includes('*') || KINDS.includes(rule.toLowerCase()))) return;
     if (list === 'writes' && rule.includes('*')) return;
-    const raw = fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {};
+    const raw = this.raw();
     const site = ((raw.sites ||= {})[host] ||= {});
     if (list === 'access') site.access = rule;
     else site[list] = [...new Set([...(site[list] || []), rule])];
+    this.save(raw);
+  }
+
+  /** Changes one setting. Only the command line calls this. */
+  set(key, value) { this.save({ ...this.raw(), [key]: value }); }
+
+  raw() { return fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : {}; }
+  save(raw) {
     validate(raw, this.file);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const tmp = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`);
+    fs.writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, { mode: 0o600 }); // it can hold a key
     fs.renameSync(tmp, this.file);
   }
 }
 
-module.exports = { Policy, DEFAULTS, validate, configFile, glob, riskOf };
+module.exports = { Policy, DEFAULTS, validate, automation, canSolve, configFile, glob, riskOf };
